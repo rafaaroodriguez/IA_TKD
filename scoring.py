@@ -147,7 +147,9 @@ def dtw_subsequence(largo, corto):
     d = np.linalg.norm(largo[:, None, :] - corto[None, :, :], axis=2)
 
     cost = np.full((n + 1, m + 1), np.inf)
-    largo = np.zeros((n + 1, m + 1))
+    # ojo: 'largo' es el parametro de entrada, la matriz de longitudes de
+    # camino necesita otro nombre o lo pisa
+    pasos = np.zeros((n + 1, m + 1))
     inicio = np.zeros((n + 1, m + 1), dtype=int)
     cost[:, 0] = 0.0  # el patron puede empezar en cualquier punto del alumno
     inicio[:, 0] = np.arange(n + 1)
@@ -158,7 +160,7 @@ def dtw_subsequence(largo, corto):
             paso = int(np.argmin(opciones))
             previo = ((i - 1, j - 1), (i - 1, j), (i, j - 1))[paso]
             cost[i, j] = d[i - 1, j - 1] + opciones[paso]
-            largo[i, j] = largo[previo] + 1
+            pasos[i, j] = pasos[previo] + 1
             inicio[i, j] = inicio[previo]
 
     # Elegir el final no es trivial y las dos opciones obvias fallan, cada una
@@ -174,11 +176,11 @@ def dtw_subsequence(largo, corto):
     finales = np.arange(1, n + 1)
     tramo = finales - inicio[1:, m]
     valido = (tramo >= 0.5 * m) & (tramo <= 2.0 * m)
-    medio = cost[1:, m] / np.maximum(largo[1:, m], 1.0)
+    medio = cost[1:, m] / np.maximum(pasos[1:, m], 1.0)
     medio = np.where(valido, medio, np.inf)
 
     if not np.isfinite(medio).any():  # ninguna ventana cumple: se coge la mejor
-        medio = cost[1:, m] / np.maximum(largo[1:, m], 1.0)
+        medio = cost[1:, m] / np.maximum(pasos[1:, m], 1.0)
 
     i_fin = int(np.argmin(medio)) + 1
     return (float(medio[i_fin - 1]), int(inicio[i_fin, m]), i_fin - 1)
@@ -489,14 +491,21 @@ def score_technique(student_seq, reference_seq, weights=None, tolerance=None):
             "grabado la tecnica entera."
             % (student.duration, reference.duration))
 
+    # Los errores concretos se dan SIEMPRE que las medidas sean fiables, aunque
+    # la precision este por los suelos. Decir solo "no se corresponde con esta
+    # tecnica" no ayuda a nadie: si el sistema ha medido que la postura son
+    # 30 cm y deberian ser 81, eso es justo lo que hay que decirle al alumno, y
+    # ademas explica por que la precision es baja.
+    concretos = _errores_de_metricas(metricas, metricas_ref)
+
     if espejo:
         pass  # ya se ha dicho lo importante: la hizo con el lado cambiado
     elif scores["precision"] < 25.0:
-        # Si el movimiento no es esta tecnica, detallar la postura o la altura
-        # solo despista: lo unico que hay que decir es que no es esta tecnica.
-        errores.insert(0, "El movimiento no se corresponde con esta tecnica.")
-    else:
-        errores += _errores_de_metricas(metricas, metricas_ref)
+        if concretos:
+            errores.insert(0, "El movimiento no se corresponde con esta tecnica:")
+        else:
+            errores.insert(0, "El movimiento no se corresponde con esta tecnica.")
+    errores += concretos
 
     return {
         "nota_10": round(nota / 10.0, 1),
@@ -552,17 +561,16 @@ def _errores_de_metricas(m, ref, tol_postura=TOL_POSTURA, tol_altura=TOL_ALTURA)
     out = []
     fiable = min(m["fiabilidad_profundidad"], ref["fiabilidad_profundidad"]) >= MIN_FIABILIDAD
 
-    d = m["apertura_lateral_hombros"] - ref["apertura_lateral_hombros"]
+    d = m["separacion_pies_hombros"] - ref["separacion_pies_hombros"]
     if fiable and abs(d) > tol_postura:
-        cm = abs(m["apertura_lateral_cm"] - ref["apertura_lateral_cm"])
-        out.append("Apertura de la postura %s: %.0f cm %s que la referencia."
-                   % ("estrecha" if d < 0 else "ancha", cm,
-                      "menos" if d < 0 else "mas"))
+        out.append("Postura %s: los pies te quedan a %.0f cm y en el patron "
+                   "estan a %.0f cm."
+                   % ("demasiado corta" if d < 0 else "demasiado larga",
+                      m["separacion_pies_cm"], ref["separacion_pies_cm"]))
 
-    d = m["postura_fondo_hombros"] - ref["postura_fondo_hombros"]
-    if fiable and abs(d) > tol_postura:
-        out.append("Postura %s de lo que marca la referencia."
-                   % ("mas corta" if d < 0 else "mas larga"))
+    # La apertura lateral y el fondo se movian antes en mensajes propios, pero
+    # los tres decian lo mismo con otras palabras. Se queda el de la separacion
+    # de pies, que es el unico que da cifras que el maestro puede comprobar.
 
     d = m["altura_tecnica_ratio"] - ref["altura_tecnica_ratio"]
     if abs(d) > tol_altura:

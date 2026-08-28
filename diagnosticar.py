@@ -12,6 +12,7 @@ tecnica y si hubo momentos sin deteccion.
 """
 
 import argparse
+import glob
 import os
 import sys
 
@@ -61,9 +62,19 @@ def barra(valor, maximo, ancho=44):
 
 def main():
     ap = argparse.ArgumentParser(description="Analiza una captura guardada.")
-    ap.add_argument("captura", help="Archivo .npz de la sesion")
+    ap.add_argument("captura", nargs="?",
+                    help="Archivo .npz de la sesion (por defecto, el mas reciente)")
     ap.add_argument("--tecnica", help="Tecnica contra la que comparar")
     args = ap.parse_args()
+
+    if not args.captura:
+        capturas = sorted(glob.glob(os.path.join("Sesiones", "*.npz")),
+                          key=os.path.getmtime, reverse=True)
+        if not capturas:
+            raise SystemExit("No hay ninguna captura en Sesiones/. Graba una "
+                             "sesion con live_capture.py.")
+        args.captura = capturas[0]
+        print("Analizando la captura mas reciente: %s" % args.captura)
 
     if not os.path.exists(args.captura):
         raise SystemExit("No existe: %s" % args.captura)
