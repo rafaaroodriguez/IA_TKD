@@ -49,9 +49,27 @@ confirma, `ESC` deja la automatica.
 | `panel.py` | Panel de clase en HTML |
 | `rebuild_references.py` | Regenera los patrones de `Videos/` |
 | `demo_casos.py` | Casos de prueba para la demo |
+| `diagnosticar.py` | Explica por que salio la nota que salio |
+| `recalcular.py` | Repuntua sesiones guardadas con el motor actual |
+| `silencio.py` | Calla el ruido de arranque de MediaPipe |
 
 Anadir una tecnica nueva es dejar su video en `Videos/<tipo>/<nombre>/` y
 ejecutar `rebuild_references.py`. No se toca codigo.
+
+## Depurar
+
+MediaPipe escupe avisos al arrancar (`W0000 ... inference_feedback_manager`,
+`absl::InitializeLog`, el deprecation de protobuf). Estan silenciados: los de
+Python con `warnings`, y los de la capa C++ redirigiendo el descriptor de
+stderr durante la inferencia, que es la unica forma porque se escriben antes de
+que absl este inicializado. Fuera de esas llamadas el stderr sigue vivo y los
+errores de verdad se ven enteros.
+
+Para verlos todos:
+
+```powershell
+$env:IA_TKD_VERBOSO = "1"
+```
 
 ## Comprobacion
 

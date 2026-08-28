@@ -27,6 +27,7 @@ import numpy as np
 import catalog
 import features as F
 import session
+import silencio
 from pose_utils import (IDX, KEYPOINT_NAMES, PoseSequence, _landmarks_to_arrays,
                         calidad_captura, interpolate_gaps)
 from scoring import feedback_from_scores, score_technique
@@ -101,7 +102,7 @@ def capturar(camera=0, mostrar=True, cuenta_atras=3, max_segundos=120,
                  if (dibujar_manos and mostrar) else None)
 
     try:
-        with mp_pose.Pose(static_image_mode=False, model_complexity=1) as pose:
+        with silencio.sin_ruido_nativo(),                 mp_pose.Pose(static_image_mode=False, model_complexity=1) as pose:
             while True:
                 ok, frame = cap.read()
                 if not ok:
