@@ -365,6 +365,15 @@ def pantalla_resultado(alumno, tecnica, resultado, frames_alumno, seq_alumno,
         cv2.putText(lienzo, str(vb), (350, y), cv2.FONT_HERSHEY_SIMPLEX, 0.45, GRIS, 1)
         y += 26
 
+    # Que tramo de la grabacion se ha evaluado. Con la camara del dojang
+    # grabando continuamente, saber esto es lo que permite entender la nota.
+    seg = resultado["diagnostico"].get("segmento_evaluado")
+    if seg:
+        cv2.putText(lienzo, "de %.0f s grabados se evaluo %.1f - %.1f s"
+                    % (resultado["diagnostico"]["grabacion_s"], seg[0], seg[1]),
+                    (36, y), cv2.FONT_HERSHEY_SIMPLEX, 0.42, VERDE, 1)
+        y += 24
+
     # Errores y observaciones
     y += 16
     for error in resultado["errores"][:3]:

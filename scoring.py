@@ -124,6 +124,80 @@ def dtw_align(seq_a, seq_b, band_fraction=0.25):
     return float(cost[n, m] / max(len(path), 1)), np.array(path)
 
 
+def dtw_subsequence(largo, corto):
+    """
+    DTW de subsecuencia: encuentra DONDE encaja mejor `corto` dentro de `largo`.
+
+    A diferencia del DTW normal, el alineamiento puede empezar y terminar en
+    cualquier punto de la secuencia larga (coste inicial cero en toda la
+    columna 0, y final el mejor de la ultima columna).
+
+    Hace falta porque el alumno graba mucho mas de lo que dura la tecnica: una
+    captura real de 33 s contra un patron de 2.5 s no se puede alinear entera,
+    y el DTW normal daba precision 7 y ritmo 0 sin que la ejecucion tuviera
+    nada de malo. Ademas es como se va a usar en el dojang, con la camara
+    grabando mientras la gente practica.
+
+    Devuelve (distancia_normalizada, i_inicio, i_fin).
+    """
+    n, m = len(largo), len(corto)
+    if n == 0 or m == 0:
+        raise ValueError("Secuencia vacia en la localizacion.")
+
+    d = np.linalg.norm(largo[:, None, :] - corto[None, :, :], axis=2)
+
+    cost = np.full((n + 1, m + 1), np.inf)
+    cost[:, 0] = 0.0  # el patron puede empezar en cualquier punto del alumno
+    for i in range(1, n + 1):
+        for j in range(1, m + 1):
+            cost[i, j] = d[i - 1, j - 1] + min(
+                cost[i - 1, j], cost[i, j - 1], cost[i - 1, j - 1])
+
+    i_fin = int(np.argmin(cost[1:, m])) + 1
+    distancia = float(cost[i_fin, m])
+
+    i, j, pasos = i_fin, m, 0
+    while i > 0 and j > 0:
+        pasos += 1
+        opciones = (cost[i - 1, j - 1], cost[i - 1, j], cost[i, j - 1])
+        paso = int(np.argmin(opciones))
+        if paso == 0:
+            i, j = i - 1, j - 1
+        elif paso == 1:
+            i -= 1
+        else:
+            j -= 1
+
+    return distancia / max(pasos, 1), i, i_fin - 1
+
+
+def localizar_ejecucion(student, reference, margen_s=0.25):
+    """
+    Recorta de la grabacion del alumno el tramo que corresponde a la tecnica.
+
+    Si el alumno repite la tecnica varias veces, se queda con la repeticion que
+    mejor encaja con el patron, que es lo razonable: se evalua lo que hizo, no
+    el rato que estuvo delante de la camara.
+    """
+    fs = F.feature_matrix(student)
+    fr = F.feature_matrix(reference)
+    _, i0, i1 = dtw_subsequence(fs, fr)
+
+    dt = float(np.median(np.diff(student.t))) if len(student) > 1 else 1.0 / RATE_HZ
+    margen = max(1, int(margen_s / max(dt, 1e-6)))
+    i0 = max(0, i0 - margen)
+    i1 = min(len(student) - 1, i1 + margen)
+    if i1 - i0 < 5:
+        return student, None
+
+    # Segundo recorte fino sobre el tramo localizado: el margen que se anade
+    # por seguridad arrastra fotogramas del alumno parado, y esos frames casi
+    # quietos falsean la suavidad y el equilibrio, que se miden sobre
+    # aceleraciones.
+    tramo = trim_idle(student.slice(slice(i0, i1 + 1)))
+    return tramo, (float(tramo.t[0]), float(tramo.t[-1]))
+
+
 # --------------------------------------------------------------------------
 # Escala de tolerancia
 # --------------------------------------------------------------------------
@@ -357,6 +431,15 @@ def score_technique(student_seq, reference_seq, weights=None, tolerance=None):
     if tolerance is None:
         tolerance = estimate_tolerance(reference_seq)
 
+    # Si la grabacion es bastante mas larga que la tecnica, primero se localiza
+    # el tramo donde el alumno la hace. Sin esto, 33 s de grabacion contra un
+    # patron de 2.5 s no se pueden alinear y todas las notas salen por los
+    # suelos aunque la tecnica este bien hecha.
+    grabacion_s = student.duration
+    segmento = None
+    if student.duration > 1.5 * reference.duration:
+        student, segmento = localizar_ejecucion(student, reference)
+
     fs = F.feature_matrix(student)
     fr = F.feature_matrix(reference)
     distance, path = dtw_align(fs, fr)
@@ -411,6 +494,9 @@ def score_technique(student_seq, reference_seq, weights=None, tolerance=None):
         "metricas_referencia": metricas_ref,
         "errores": errores,
         "diagnostico": {
+            "grabacion_s": round(grabacion_s, 2),
+            "segmento_evaluado": ([round(segmento[0], 2), round(segmento[1], 2)]
+                                  if segmento else None),
             "distancia_dtw": round(distance, 4),
             "tolerancia": round(tolerance, 4),
             "ratio_espejo": round(corr, 3),
