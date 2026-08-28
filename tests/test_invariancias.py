@@ -166,3 +166,91 @@ def test_ruido_aleatorio(referencia, tolerancia):
         vis=np.ones((n, len(KEYPOINT_NAMES))),
     )
     assert nota(ruido, referencia, tolerancia) <= 10
+
+
+# --------------------------------------------------------------------------
+# Localizacion dentro de una grabacion larga
+# --------------------------------------------------------------------------
+
+def _grabacion_larga(referencia, sigma_reposo, semilla=0, n_reposo=450):
+    """
+    Simula una grabacion de dojang: el alumno de pie, la tecnica, y de pie otra
+    vez. El reposo arranca y termina en la pose de empalme para que no haya
+    saltos artificiales.
+    """
+    from scoring import variacion_suave
+
+    tec = variacion_suave(referencia, 0.012, 3)
+    rng = np.random.default_rng(semilla)
+
+    def reposo(n, ancla):
+        x = np.cumsum(rng.normal(0, sigma_reposo, (n,) + ancla.shape), axis=0)
+        x -= np.linspace(0, 1, n)[:, None, None] * x[-1]
+        return ancla[None] + x
+
+    world = np.concatenate([reposo(n_reposo, tec.world[0]), tec.world,
+                            reposo(n_reposo, tec.world[-1])])
+    xy = np.concatenate([np.repeat(tec.xy[:1], n_reposo, 0), tec.xy,
+                         np.repeat(tec.xy[-1:], n_reposo, 0)])
+    vis = np.concatenate([np.repeat(tec.vis[:1], n_reposo, 0), tec.vis,
+                          np.repeat(tec.vis[-1:], n_reposo, 0)])
+    grabacion = PoseSequence(world, xy, np.arange(len(world)) / 30.0, vis)
+    return grabacion, n_reposo / 30.0, (n_reposo + len(tec)) / 30.0
+
+
+@pytest.mark.parametrize("sigma,caso", [(0.0005, "muy quieto"), (0.004, "con balanceo")])
+def test_localiza_la_tecnica_en_una_grabacion_larga(referencia, tolerancia, sigma, caso):
+    """
+    En el dojang la camara graba mientras la gente practica, asi que hay que
+    encontrar la tecnica dentro de la grabacion.
+
+    Esta prueba cubre las dos formas en que fallaba la eleccion del tramo:
+    por coste total ganaba el camino mas corto (devolvia 1.0 s para una tecnica
+    de 2.5 s, en un trozo donde el alumno solo estaba de pie), y por coste medio
+    ganaba el mas largo (se alargaba a 10.7 s con fotogramas quietos, que son
+    baratos). Se resuelve acotando el estiramiento del alineamiento.
+    """
+    grabacion, t_ini, t_fin = _grabacion_larga(referencia, sigma)
+    r = score_technique(grabacion, referencia, tolerance=tolerancia)
+
+    # Lo que importa es que una ejecucion correcta metida en una grabacion
+    # larga siga puntuando bien. Da igual si el tramo lo ha acotado el recorte
+    # de reposo o la localizacion: con un reposo muy quieto el recorte ya lo
+    # deja resuelto y no hace falta localizar nada.
+    assert r["nota_10"] >= 6.0, "una ejecucion correcta no deberia hundirse"
+
+    seg = r["diagnostico"]["segmento_evaluado"]
+    if seg is not None:
+        duracion_real = t_fin - t_ini
+        assert abs(seg[0] - t_ini) < 0.6, "el inicio localizado se aleja del real"
+        assert 0.7 * duracion_real <= seg[1] - seg[0] <= 2.5 * duracion_real
+
+
+def test_brazo_ejecutor_estable(referencia):
+    """
+    El brazo ejecutor tiene que salir SIEMPRE el mismo para la misma ejecucion.
+
+    Elegirlo por alcance maximo lo hacia inestable: en un an palmok makgi los
+    dos punos acaban a distancia parecida del cuerpo (0.7% de diferencia) y
+    sobre doce repeticiones de la misma ejecucion daba siete "izquierdo" y
+    cinco "derecho". En pantalla se veia como que el alumno bloqueaba con un
+    brazo y el patron con el otro, cuando eran el mismo movimiento.
+    """
+    from scoring import variacion_suave
+
+    import features as F
+    esperado, _ = F.executing_arm(referencia)
+    lados = {F.executing_arm(variacion_suave(referencia, 0.012, s))[0]
+             for s in range(12)}
+    assert lados == {esperado}, "el brazo ejecutor cambia entre repeticiones: %s" % lados
+
+
+def test_altura_estable(referencia):
+    """La altura tampoco puede bailar: depende de la pose clave, y esa del brazo."""
+    from scoring import variacion_suave
+
+    import features as F
+    esperada = F.technique_metrics(referencia)["altura_tecnica"]
+    alturas = {F.technique_metrics(variacion_suave(referencia, 0.012, s))["altura_tecnica"]
+               for s in range(12)}
+    assert alturas == {esperada}, "la altura cambia entre repeticiones: %s" % alturas

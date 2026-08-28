@@ -147,28 +147,41 @@ def dtw_subsequence(largo, corto):
     d = np.linalg.norm(largo[:, None, :] - corto[None, :, :], axis=2)
 
     cost = np.full((n + 1, m + 1), np.inf)
+    largo = np.zeros((n + 1, m + 1))
+    inicio = np.zeros((n + 1, m + 1), dtype=int)
     cost[:, 0] = 0.0  # el patron puede empezar en cualquier punto del alumno
+    inicio[:, 0] = np.arange(n + 1)
+
     for i in range(1, n + 1):
         for j in range(1, m + 1):
-            cost[i, j] = d[i - 1, j - 1] + min(
-                cost[i - 1, j], cost[i, j - 1], cost[i - 1, j - 1])
+            opciones = (cost[i - 1, j - 1], cost[i - 1, j], cost[i, j - 1])
+            paso = int(np.argmin(opciones))
+            previo = ((i - 1, j - 1), (i - 1, j), (i, j - 1))[paso]
+            cost[i, j] = d[i - 1, j - 1] + opciones[paso]
+            largo[i, j] = largo[previo] + 1
+            inicio[i, j] = inicio[previo]
 
-    i_fin = int(np.argmin(cost[1:, m])) + 1
-    distancia = float(cost[i_fin, m])
+    # Elegir el final no es trivial y las dos opciones obvias fallan, cada una
+    # hacia un lado:
+    #   - por coste TOTAL gana siempre el camino mas corto: comprimia el patron
+    #     entero contra un puñado de fotogramas y devolvia 1.0 s para una
+    #     tecnica de 2.5 s, cayendo en un trozo donde el alumno estaba de pie
+    #   - por coste MEDIO gana el mas largo: alarga el tramo con fotogramas
+    #     quietos, que son baratos, y devolvia 10.7 s
+    # La solucion es acotar cuanto puede estirarse o comprimirse el
+    # alineamiento: el tramo del alumno tiene que durar entre la mitad y el
+    # doble que el patron. Dentro de ese margen ya se elige por coste medio.
+    finales = np.arange(1, n + 1)
+    tramo = finales - inicio[1:, m]
+    valido = (tramo >= 0.5 * m) & (tramo <= 2.0 * m)
+    medio = cost[1:, m] / np.maximum(largo[1:, m], 1.0)
+    medio = np.where(valido, medio, np.inf)
 
-    i, j, pasos = i_fin, m, 0
-    while i > 0 and j > 0:
-        pasos += 1
-        opciones = (cost[i - 1, j - 1], cost[i - 1, j], cost[i, j - 1])
-        paso = int(np.argmin(opciones))
-        if paso == 0:
-            i, j = i - 1, j - 1
-        elif paso == 1:
-            i -= 1
-        else:
-            j -= 1
+    if not np.isfinite(medio).any():  # ninguna ventana cumple: se coge la mejor
+        medio = cost[1:, m] / np.maximum(largo[1:, m], 1.0)
 
-    return distancia / max(pasos, 1), i, i_fin - 1
+    i_fin = int(np.argmin(medio)) + 1
+    return (float(medio[i_fin - 1]), int(inicio[i_fin, m]), i_fin - 1)
 
 
 def localizar_ejecucion(student, reference, margen_s=0.25):

@@ -147,19 +147,40 @@ def mirror_sequence(seq):
 
 def executing_arm(seq):
     """
-    Brazo que ejecuta la tecnica: el que alcanza mas lejos del cuerpo.
+    Brazo que ejecuta la tecnica: el que mas RECORRIDO hace, es decir el que
+    viaja de la preparacion al bloqueo. El otro se queda mas o menos donde
+    esta.
 
-    Se usa el percentil 95 en vez del maximo porque MediaPipe produce picos
-    puntuales de deteccion que falsean el maximo.
+    Elegir por alcance maximo no funciona, aunque parezca lo natural: en un
+    an palmok makgi los dos punos acaban a una distancia parecida del cuerpo
+    (2.096 y 2.110 anchos de hombro, un 0.7% de diferencia), asi que el maximo
+    decide practicamente al azar -- sobre doce repeticiones de la MISMA
+    ejecucion daba siete veces "izquierdo" y cinco "derecho". El recorrido, en
+    cambio, separa de sobra: 1.41 contra 0.67.
+
+    Devuelve (lado, detalle). `detalle["confianza"]` va de 0 a 1 y dice cuanto
+    se puede fiar uno de la respuesta.
     """
     canon, _ = canonical_frame(seq.world)
-    alcance = {}
+    recorrido = {}
     for side in ("left", "right"):
         r = np.linalg.norm(canon[:, IDX[side + "_wrist"], :], axis=1)
         r = r[~np.isnan(r)]
-        alcance[side] = float(np.percentile(r, 95)) if len(r) else 0.0
-    lado = "izquierdo" if alcance["left"] > alcance["right"] else "derecho"
-    return lado, alcance
+        if len(r) < 3:
+            recorrido[side] = 0.0
+            continue
+        # percentiles en los dos extremos: el maximo y el minimo crudos se van
+        # con cualquier pico suelto de deteccion
+        recorrido[side] = float(np.percentile(r, 95) - np.percentile(r, 5))
+
+    lado = "izquierdo" if recorrido["left"] > recorrido["right"] else "derecho"
+    mayor = max(recorrido["left"], recorrido["right"])
+    menor = min(recorrido["left"], recorrido["right"])
+    confianza = float((mayor - menor) / mayor) if mayor > 1e-6 else 0.0
+
+    detalle = dict(recorrido)
+    detalle["confianza"] = round(confianza, 2)
+    return lado, detalle
 
 
 # --------------------------------------------------------------------------

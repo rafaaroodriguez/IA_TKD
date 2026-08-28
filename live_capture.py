@@ -285,6 +285,32 @@ def _pinta_esqueleto(img, xy, color):
             cv2.circle(img, p, 3, color, -1)
 
 
+def _tira_frames(frames, indices, xys, titulo, color, ancho=380, alto=145):
+    """
+    Tres fotogramas del tramo evaluado: principio, pose clave y final.
+
+    Un solo fotograma no basta para saber si la tecnica se ha capturado. Con
+    tres se ve de un vistazo si el alumno la hizo o si el sistema se quedo
+    mirando un rato en el que estaba de pie.
+    """
+    panel = np.full((alto, ancho, 3), (18, 18, 20), dtype=np.uint8)
+    cv2.putText(panel, titulo, (10, 18), cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 1)
+
+    hueco = ancho // max(len(indices), 1)
+    for k, idx in enumerate(indices):
+        if idx >= len(frames):
+            continue
+        img = frames[idx]
+        escala = min((hueco - 6) / img.shape[1], (alto - 32) / img.shape[0])
+        img = cv2.resize(img, None, fx=escala, fy=escala)
+        if xys is not None:
+            _pinta_esqueleto(img, xys[k], color)
+        x0 = k * hueco + (hueco - img.shape[1]) // 2
+        y0 = 26 + (alto - 32 - img.shape[0]) // 2
+        panel[y0:y0 + img.shape[0], x0:x0 + img.shape[1]] = img
+    return panel
+
+
 def _recuadro_pose(frame, xy, titulo, color, ancho=380, alto=290):
     panel = np.full((alto, ancho, 3), (18, 18, 20), dtype=np.uint8)
     if frame is not None:
@@ -320,7 +346,7 @@ def _frame_referencia(tecnica, segundo):
 def pantalla_resultado(alumno, tecnica, resultado, frames_alumno, seq_alumno,
                        seq_ref, nota_maestro=None):
     """Lienzo con la nota, el desglose, las medidas y la comparacion visual."""
-    lienzo = np.full((760, 1180, 3), FONDO, dtype=np.uint8)
+    lienzo = np.full((870, 1180, 3), FONDO, dtype=np.uint8)
 
     cv2.putText(lienzo, "%s  -  %s" % (alumno, tecnica.nombre), (36, 46),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.8, BLANCO, 2)
@@ -389,19 +415,30 @@ def pantalla_resultado(alumno, tecnica, resultado, frames_alumno, seq_alumno,
     try:
         i_alumno = F.key_pose_index(seq_alumno)
         i_ref = F.key_pose_index(seq_ref)
-        frame_alumno = frames_alumno[min(i_alumno, len(frames_alumno) - 1)] if frames_alumno else None
+
+        frame_alumno = (frames_alumno[min(i_alumno, len(frames_alumno) - 1)]
+                        if frames_alumno else None)
         panel_a = _recuadro_pose(frame_alumno, seq_alumno.xy[i_alumno], "ALUMNO", AMBAR)
         panel_b = _recuadro_pose(_frame_referencia(tecnica, float(seq_ref.t[i_ref])),
                                  seq_ref.xy[i_ref], "PATRON", VERDE)
-        lienzo[130:130 + panel_a.shape[0], 760:760 + panel_a.shape[1]] = panel_a
-        lienzo[440:440 + panel_b.shape[0], 760:760 + panel_b.shape[1]] = panel_b
+        lienzo[100:100 + panel_a.shape[0], 760:760 + panel_a.shape[1]] = panel_a
+        lienzo[400:400 + panel_b.shape[0], 760:760 + panel_b.shape[1]] = panel_b
+
+        if frames_alumno:
+            n = len(seq_alumno)
+            idx = [0, min(i_alumno, n - 1), n - 1]
+            idx = [min(i, len(frames_alumno) - 1) for i in idx]
+            tira = _tira_frames(frames_alumno, idx,
+                                [seq_alumno.xy[min(i, n - 1)] for i in [0, i_alumno, n - 1]],
+                                "TRAMO EVALUADO", AMBAR)
+            lienzo[700:700 + tira.shape[0], 760:760 + tira.shape[1]] = tira
     except (IndexError, ValueError, cv2.error):
         cv2.putText(lienzo, "(sin comparacion visual)", (780, 300),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.5, GRIS, 1)
 
     cv2.putText(lienzo,
                 "SABUM-NIM:  flechas o + -  ajustar nota   |   ENTER confirmar   |   ESC dejar la automatica",
-                (36, 735), cv2.FONT_HERSHEY_SIMPLEX, 0.48, GRIS, 1)
+                (36, 845), cv2.FONT_HERSHEY_SIMPLEX, 0.48, GRIS, 1)
     return lienzo
 
 
