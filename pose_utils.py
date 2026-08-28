@@ -231,13 +231,19 @@ def _landmarks_to_arrays(result):
     return world, xy, vis
 
 
-def extract_pose_sequence(video_path, camera_id="cam0", model_complexity=1):
+def extract_pose_sequence(video_path, camera_id="cam0", model_complexity=1,
+                          desde=None, hasta=None):
     """
     Extrae la secuencia de pose de un video.
 
     A diferencia de la version anterior, NO descarta los frames sin deteccion:
     los marca como NaN conservando su timestamp, de modo que la linea de tiempo
     siempre es coherente con el video original.
+
+    `desde` y `hasta` (en segundos) recortan el tramo util. Sirve para sacar un
+    patron limpio de un video tutorial, que suele traer caratula, explicaciones
+    y la tecnica repetida a los dos lados: un patron asi da medidas sin sentido
+    porque la "pose clave" acaba cayendo en cualquier sitio.
     """
     if not _MEDIAPIPE_OK:
         raise RuntimeError(
@@ -262,6 +268,13 @@ def extract_pose_sequence(video_path, camera_id="cam0", model_complexity=1):
             if not ok:
                 break
 
+            t_frame = frame_idx / fps
+            frame_idx += 1
+            if desde is not None and t_frame < desde:
+                continue
+            if hasta is not None and t_frame > hasta:
+                break
+
             rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
             rgb.flags.writeable = False
             w, x, v = _landmarks_to_arrays(pose.process(rgb))
@@ -269,11 +282,59 @@ def extract_pose_sequence(video_path, camera_id="cam0", model_complexity=1):
             worlds.append(w)
             xys.append(x)
             viss.append(v)
-            ts.append(frame_idx / fps)
-            frame_idx += 1
+            ts.append(t_frame)
 
     cap.release()
+
+    if not ts:
+        raise SystemExit(
+            "El tramo indicado no tiene ningun fotograma: %s" % video_path)
 
     seq = PoseSequence(np.array(worlds), np.array(xys), np.array(ts),
                        np.array(viss), camera_id, os.path.basename(video_path))
     return interpolate_gaps(seq)
+
+
+# Articulaciones sin las cuales no se puede evaluar nada
+_ESENCIALES = ["left_shoulder", "right_shoulder", "left_hip", "right_hip",
+               "left_wrist", "right_wrist", "left_ankle", "right_ankle"]
+
+
+def calidad_captura(seq, minimo_deteccion=0.6, minimo_visibilidad=0.35,
+                    minimo_segundos=1.0):
+    """
+    Decide si la grabacion sirve para evaluar. Devuelve (sirve, motivo).
+
+    Distinguir "lo has hecho mal" de "no te veo" es imprescindible. Sin esto,
+    una camara mal encuadrada o con poca luz produce una nota bajisima, y en
+    una sala parece que el sistema esta juzgando al practicante cuando lo que
+    pasa es que no lo ha visto. Es un fallo mucho peor que equivocarse en la
+    nota, porque destruye la confianza en todo lo demas.
+    """
+    if len(seq) == 0:
+        return False, "No se ha grabado ningun fotograma."
+
+    if seq.duration < minimo_segundos:
+        return False, ("La grabacion dura solo %.1f s. Repite la tecnica "
+                       "entera delante de la camara." % seq.duration)
+
+    tasa = seq.detection_rate
+    if tasa < minimo_deteccion:
+        return False, ("Solo se ha detectado a una persona en el %.0f%% de los "
+                       "fotogramas. Revisa la luz y que se te vea de cuerpo "
+                       "entero." % (tasa * 100))
+
+    detectados = ~np.isnan(seq.world[:, :, 0]).all(axis=1)
+    vis = seq.vis[detectados]
+    if len(vis) == 0:
+        return False, "No se ha detectado a nadie en la grabacion."
+
+    flojas = [n for n in _ESENCIALES
+              if float(np.nanmean(vis[:, IDX[n]])) < minimo_visibilidad]
+    if flojas:
+        partes = "hombros" if any("shoulder" in n for n in flojas) else ""
+        partes = partes or ("pies" if any("ankle" in n for n in flojas) else "brazos")
+        return False, ("No se ven bien %s durante la tecnica. Alejate de la "
+                       "camara para salir de cuerpo entero." % partes)
+
+    return True, ""

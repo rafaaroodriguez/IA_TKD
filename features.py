@@ -170,12 +170,34 @@ def key_pose_index(seq):
     """
     Frame de la pose clave: maxima extension del brazo ejecutor. Para una
     tecnica suelta es el final del movimiento, que es donde se corrige.
+
+    Se usa nanargmax y no argmax: con frames sin deteccion (una caratula al
+    principio del video, por ejemplo) argmax devuelve el indice del primer NaN,
+    o sea el frame 0. En pantalla eso salia como que la "pose clave" del patron
+    era la caratula del video.
     """
     canon, _ = canonical_frame(seq.world)
     side = executing_arm(seq)[0]
     key = "left_wrist" if side == "izquierdo" else "right_wrist"
-    reach = np.linalg.norm(canon[:, IDX[key], :], axis=1)
-    return int(np.argmax(reach))
+    p = canon[:, IDX[key], :]
+    if np.all(np.isnan(p[:, 0])):
+        raise ValueError("La secuencia no tiene ningun frame con deteccion.")
+
+    # Se busca donde la tecnica SE PARA justo despues de su momento mas rapido:
+    # el "chasquido y sujecion" del final. Antes se cogia el frame de maximo
+    # alcance, y en un bloqueo eso caia a menudo en la preparacion, que puede
+    # extenderse mas que la posicion final: la pose clave salia en cualquier
+    # sitio y las medidas con ella.
+    dt = np.diff(seq.t)
+    vel = np.linalg.norm(np.diff(p, axis=0), axis=1) / np.maximum(dt, 1e-6)
+    if np.all(np.isnan(vel)):
+        return int(len(seq) // 2)
+
+    i_rapido = int(np.nanargmax(vel))
+    cola = vel[i_rapido:]
+    if len(cola) < 3 or np.all(np.isnan(cola)):
+        return min(i_rapido + 1, len(seq) - 1)
+    return int(i_rapido + np.nanargmin(cola))
 
 
 def depth_reliability(canon):
@@ -199,20 +221,30 @@ def depth_reliability(canon):
     return float(np.clip(1.0 - (np.std(lp) / np.mean(lp)) / 0.25, 0.0, 1.0))
 
 
-def stance_metrics(canon, scale, i):
+def stance_metrics(canon, scale, i, ventana=8):
     """
-    Medidas de la postura en el frame i.
+    Medidas de la postura alrededor del frame i.
 
-    Se separan las magnitudes segun su fiabilidad. La apertura lateral y la
-    separacion total viven (sobre todo) en el plano de la imagen y son solidas;
-    el largo depende de la profundidad y solo se puede usar para COMPARAR
+    Se toma la MEDIANA de una ventana de frames, no el valor de uno solo.
+    Medido en un unico frame, la misma ejecucion correcta daba aperturas entre
+    1.00 y 2.34 anchos de hombro -- mas de un ancho de hombros de dispersion --
+    porque se juntan el error de deteccion de ese frame concreto y el hecho de
+    que la pose clave se desplaza un poco de una repeticion a otra. Con eso era
+    imposible distinguir una postura corta de verdad del ruido de medida.
+
+    Se separan ademas las magnitudes segun su fiabilidad: la apertura lateral y
+    la separacion total viven (sobre todo) en el plano de la imagen y son
+    solidas; el fondo depende de la profundidad y solo vale para COMPARAR
     contra la referencia, nunca como un centimetraje absoluto.
     """
-    d = canon[i, IDX["right_ankle"]] - canon[i, IDX["left_ankle"]]
-    lateral = float(abs(d[0]))
-    separacion = float(np.linalg.norm(d))
-    fondo = float(abs(d[2]))
-    cm = float(scale[i]) * 100.0
+    lo = max(0, i - ventana)
+    hi = min(len(canon), i + ventana + 1)
+    d = canon[lo:hi, IDX["right_ankle"]] - canon[lo:hi, IDX["left_ankle"]]
+
+    lateral = float(np.nanmedian(np.abs(d[:, 0])))
+    separacion = float(np.nanmedian(np.linalg.norm(d, axis=1)))
+    fondo = float(np.nanmedian(np.abs(d[:, 2])))
+    cm = float(np.nanmedian(scale[lo:hi])) * 100.0
     return {
         "apertura_lateral_hombros": round(lateral, 2),
         "apertura_lateral_cm": round(lateral * cm, 1),
@@ -234,7 +266,17 @@ def block_height(canon, i, side):
 
 
 def _altura_nombre(ratio):
-    if ratio < 0.35:
+    """
+    Traduce la altura de la muneca a la nomenclatura ITF.
+
+    OJO con la fiabilidad: los umbrales estan calibrados con solo DOS ejemplos
+    etiquetados, los dos videos cuyo nombre lleva la altura --
+    "an palmok KAUNDE" da 0.31 y "bakat palmok NOPUNDE" da 1.30. Separan bien
+    esos dos casos, pero no hay ningun ejemplo de najunde y el umbral bajo es
+    una suposicion. Cuando se graben tecnicas en el dojang conviene rehacer
+    esta calibracion antes de fiarse de la etiqueta.
+    """
+    if ratio < 0.15:
         return "najunde (baja)"
     if ratio < 0.85:
         return "kaunde (media)"

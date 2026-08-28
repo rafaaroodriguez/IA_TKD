@@ -30,10 +30,33 @@ class Tecnica:
         self.carpeta = carpeta
         self.video = video
         self.referencia = referencia
+        self._calidad = None
 
     @property
     def lista_para_evaluar(self):
         return self.referencia is not None
+
+    @property
+    def calidad(self):
+        """
+        Fiabilidad del patron, de 0 a 1: en que fraccion de los fotogramas se
+        detecto a la persona.
+
+        Importa mas de lo que parece. Un patron sacado de un video tutorial
+        (con caratula, explicaciones y repeticiones a los dos lados) da medidas
+        sin sentido -- una apertura de postura de 2 cm -- y el alumno recibe
+        una nota incoherente sin saber por que. Mejor avisar antes de evaluar.
+        """
+        if self._calidad is None:
+            try:
+                self._calidad = self.cargar_referencia().detection_rate
+            except (OSError, ValueError, FileNotFoundError):
+                self._calidad = 0.0
+        return self._calidad
+
+    @property
+    def fiable(self):
+        return self.calidad >= 0.9
 
     @property
     def etiqueta(self):
@@ -95,5 +118,9 @@ def buscar(texto, root=VIDEOS_DIR):
 
 if __name__ == "__main__":
     for t in cargar_catalogo():
-        estado = "listo" if t.lista_para_evaluar else "SIN PATRON"
-        print("  [%-10s] %s" % (estado, t.etiqueta))
+        if not t.lista_para_evaluar:
+            print("  [SIN PATRON] %s" % t.etiqueta)
+            continue
+        marca = "listo" if t.fiable else "REVISAR"
+        print("  [%-8s] %-58s deteccion %.0f%%"
+              % (marca, t.etiqueta[:58], t.calidad * 100))

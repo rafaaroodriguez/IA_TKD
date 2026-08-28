@@ -75,18 +75,33 @@ los fps, y que **si** se hunde con los errores reales:
 
 ## Limitaciones conocidas
 
-- **La profundidad de una sola camara no es fiable.** Medida sobre el pie, que
-  es un segmento rigido, su longitud varia un 21% entre fotogramas. Por eso el
-  largo de la postura solo se da **comparado con la referencia**, nunca en
-  centimetros absolutos. Se arregla calibrando el suelo de una camara fija o
-  con dos camaras a 90 grados.
+- **La profundidad de una sola camara pierde precision**, y mucho mas con
+  avatares 3D que con personas. Medida sobre el pie, que es un segmento rigido
+  y por tanto no puede cambiar de longitud, la fiabilidad sale 0.17 con el
+  avatar CGI y 0.53 con una persona real; la dispersion de la postura entre
+  ejecuciones correctas baja de 1.10 a 0.38 anchos de hombro. MediaPipe esta
+  entrenado con personas, no con renders. Por eso el largo de la postura solo
+  se da **comparado con la referencia**, y los avisos de postura se callan
+  cuando la fiabilidad esta por debajo de 0.40. Grabar en el dojang mejora
+  esto solo; calibrar el suelo de una camara fija o poner dos camaras a 90
+  grados lo resuelve del todo.
 - **Una sola persona.** MediaPipe Pose no detecta dos, asi que los combates a
   uno, dos y tres pasos necesitan migrar a `PoseLandmarker` con `num_poses=2`
   o a YOLOv8-pose.
 - **Tuls completos.** Los giros de 90/180/270 grados pierden informacion con
   una camara. El marco canonico ayuda, pero la solucion son dos camaras.
-- **Los videos de `Videos/` son de dubaitkd.com**, no propios. Sustituir por
-  grabaciones del dojang antes de usar esto como producto.
+- **Los videos de `Videos/` no son propios y son de fuentes distintas**: el de
+  Bakat Palmok es un avatar 3D de dubaitkd.com y el de An Palmok es una persona
+  real de otra procedencia. Sustituir por grabaciones del dojang antes de usar
+  esto como producto.
+- **La etiqueta najunde/kaunde/nopunde esta calibrada con solo dos ejemplos**,
+  los dos videos que llevan la altura en el nombre. Acierta en ambos, pero no
+  hay ningun ejemplo de najunde. Rehacer la calibracion con grabaciones del
+  dojang antes de fiarse de esa etiqueta.
+- **Los patrones sacados de videos tutorial no sirven tal cual.** Traen
+  caratula, explicaciones y la tecnica repetida a los dos lados, y las medidas
+  salen absurdas (una apertura de postura de 2 cm). Recortar el tramo util:
+  `rebuild_references.py --force --solo NOMBRE --desde 43 --hasta 45.5`.
 - **Las sesiones anteriores a este motor** (las que no llevan `nota_10`) se
   calificaron con la version que no discriminaba y no se pueden recalcular:
   solo guardaban las notas, no las poses. El panel las excluye.

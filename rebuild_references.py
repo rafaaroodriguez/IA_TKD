@@ -34,6 +34,9 @@ def main():
     ap.add_argument("--force", action="store_true",
                     help="Regenera aunque el .npz ya exista")
     ap.add_argument("--solo", help="Solo los videos cuya ruta contenga este texto")
+    ap.add_argument("--desde", type=float,
+                    help="Segundo inicial del tramo util (para recortar tutoriales)")
+    ap.add_argument("--hasta", type=float, help="Segundo final del tramo util")
     args = ap.parse_args()
 
     videos = list(find_videos())
@@ -55,7 +58,7 @@ def main():
             continue
 
         t0 = time.time()
-        seq = extract_pose_sequence(video)
+        seq = extract_pose_sequence(video, desde=args.desde, hasta=args.hasta)
         seq.save(out)
         rate = seq.detection_rate
 

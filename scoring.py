@@ -404,7 +404,22 @@ def score_technique(student_seq, reference_seq, weights=None, tolerance=None):
     }
 
 
-def _errores_de_metricas(m, ref, tol_postura=0.25, tol_altura=0.18):
+# Umbral de la postura, en anchos de hombro. Calibrado midiendo la dispersion
+# entre ejecuciones que SON correctas: con una persona real el peor caso es
+# 0.38, asi que por debajo de ~0.45 no se puede distinguir un error de verdad
+# del ruido de medida. Equivale a unos 15 cm, que es un fallo de postura que se
+# ve a simple vista.
+TOL_POSTURA = 0.45
+
+# Por debajo de esta fiabilidad de profundidad no se avisa de nada de postura.
+# El avatar CGI de los videos didacticos se queda en 0.17 (dispersion de hasta
+# 1.10 anchos de hombro entre ejecuciones correctas) y generaba avisos falsos;
+# una persona real llega a 0.53. MediaPipe esta entrenado con personas, no con
+# renders 3D.
+MIN_FIABILIDAD = 0.40
+
+
+def _errores_de_metricas(m, ref, tol_postura=TOL_POSTURA, tol_altura=0.18):
     """
     Errores concretos, en el lenguaje del dojang.
 
@@ -413,17 +428,17 @@ def _errores_de_metricas(m, ref, tol_postura=0.25, tol_altura=0.18):
     asi que la comparacion es fiable aunque la medida absoluta no lo sea.
     """
     out = []
+    fiable = min(m["fiabilidad_profundidad"], ref["fiabilidad_profundidad"]) >= MIN_FIABILIDAD
 
     d = m["apertura_lateral_hombros"] - ref["apertura_lateral_hombros"]
-    if abs(d) > tol_postura:
+    if fiable and abs(d) > tol_postura:
         cm = abs(m["apertura_lateral_cm"] - ref["apertura_lateral_cm"])
         out.append("Apertura de la postura %s: %.0f cm %s que la referencia."
                    % ("estrecha" if d < 0 else "ancha", cm,
                       "menos" if d < 0 else "mas"))
 
     d = m["postura_fondo_hombros"] - ref["postura_fondo_hombros"]
-    if abs(d) > tol_postura and min(m["fiabilidad_profundidad"],
-                                    ref["fiabilidad_profundidad"]) > 0.5:
+    if fiable and abs(d) > tol_postura:
         out.append("Postura %s de lo que marca la referencia."
                    % ("mas corta" if d < 0 else "mas larga"))
 

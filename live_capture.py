@@ -27,8 +27,8 @@ import numpy as np
 import catalog
 import features as F
 import session
-from pose_utils import (IDX, KEYPOINT_NAMES, N_KEYPOINTS, PoseSequence,
-                        _landmarks_to_arrays, interpolate_gaps)
+from pose_utils import (IDX, KEYPOINT_NAMES, PoseSequence, _landmarks_to_arrays,
+                        calidad_captura, interpolate_gaps)
 from scoring import feedback_from_scores, score_technique
 
 VENTANA = "Taekwondo IA"
@@ -234,9 +234,12 @@ def menu_tecnica(tecnicas, camera=0):
             activa = (i == seleccion)
             if activa:
                 cv2.rectangle(lienzo, (30, y - 26), (870, y + 12), (45, 45, 50), -1)
-            cv2.putText(lienzo, ("> " if activa else "  ") + t.nombre, (44, y),
+            cv2.putText(lienzo, ("> " if activa else "  ") + t.nombre[:52], (44, y),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.62,
                         AMBAR if activa else BLANCO, 2 if activa else 1)
+            if not t.fiable:
+                cv2.putText(lienzo, "patron poco fiable (%.0f%%)" % (t.calidad * 100),
+                            (620, y), cv2.FONT_HERSHEY_SIMPLEX, 0.45, ROJO, 1)
             y += 44
 
         cv2.imshow(VENTANA, lienzo)
@@ -383,6 +386,49 @@ def pantalla_resultado(alumno, tecnica, resultado, frames_alumno, seq_alumno,
     return lienzo
 
 
+def pantalla_no_evaluable(alumno, tecnica, motivo):
+    """
+    Pantalla de "no te he visto". Deliberadamente NO lleva nota: el problema es
+    de la camara, no del practicante, y mezclarlo con un numero bajo confunde a
+    quien mira y desacredita al sistema.
+    """
+    lienzo = np.full((420, 900, 3), FONDO, dtype=np.uint8)
+    cv2.putText(lienzo, "%s  -  %s" % (alumno, tecnica.nombre), (36, 46),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.75, BLANCO, 2)
+    cv2.putText(lienzo, "NO SE HA PODIDO EVALUAR", (36, 130),
+                cv2.FONT_HERSHEY_SIMPLEX, 1.2, AMBAR, 3)
+    cv2.putText(lienzo, "La camara no ha visto bien la tecnica.", (36, 175),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.6, BLANCO, 1)
+
+    y = 225
+    for linea in _partir(motivo, 74):
+        cv2.putText(lienzo, linea, (36, y), cv2.FONT_HERSHEY_SIMPLEX, 0.55, GRIS, 1)
+        y += 28
+
+    cv2.putText(lienzo, "No se guarda ninguna nota. Repite la grabacion.", (36, y + 22),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.55, VERDE, 1)
+    cv2.putText(lienzo, "Cualquier tecla para cerrar", (36, 390),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.48, GRIS, 1)
+
+    cv2.imshow(VENTANA, lienzo)
+    cv2.waitKey(0)
+    cv2.destroyAllWindows()
+
+
+def _partir(texto, ancho):
+    """Parte un texto en lineas de como mucho `ancho` caracteres."""
+    palabras, lineas, actual = texto.split(), [], ""
+    for palabra in palabras:
+        if len(actual) + len(palabra) + 1 > ancho:
+            lineas.append(actual)
+            actual = palabra
+        else:
+            actual = (actual + " " + palabra).strip()
+    if actual:
+        lineas.append(actual)
+    return lineas
+
+
 def revisar_con_sabum(alumno, tecnica, resultado, frames, seq_alumno, seq_ref):
     """
     Deja al maestro ajustar la nota antes de guardar. El sistema propone, el
@@ -436,6 +482,14 @@ def main():
         tecnica = menu_tecnica(tecnicas, camera)
 
     print("Tecnica: %s" % tecnica.etiqueta)
+    if not tecnica.fiable:
+        print("AVISO: el patron de esta tecnica solo tiene deteccion en el %.0f%% "
+              "de los fotogramas.
+       Las medidas pueden salir incoherentes. "
+              "Regeneralo recortando el tramo bueno:
+       python "
+              "rebuild_references.py --force --solo \"%s\" --desde S --hasta S"
+              % (tecnica.calidad * 100, tecnica.nombre[:30]))
     seq_ref = tecnica.cargar_referencia()
 
     print("Abriendo camara...")
@@ -443,12 +497,19 @@ def main():
         camera=camera, mostrar=not args.no_window, cuenta_atras=args.countdown,
         max_segundos=args.max_segundos, dibujar_manos=args.manos)
 
-    if seq_alumno is None or len(seq_alumno) < 10:
-        print("No se detecto suficiente movimiento. Revisa luz y encuadre.")
+    # Antes de puntuar nada: comprobar que la camara ha visto al alumno.
+    # Poner una nota bajisima cuando en realidad no se le ha visto es peor que
+    # no dar nota, porque parece que el sistema le esta juzgando a el.
+    if seq_alumno is None:
+        sirve, motivo = False, "No se ha grabado ningun fotograma."
+    else:
+        sirve, motivo = calidad_captura(seq_alumno)
+
+    if not sirve:
+        print("\nNO SE HA PODIDO EVALUAR: %s" % motivo)
+        if not args.no_window:
+            pantalla_no_evaluable(args.alumno, tecnica, motivo)
         return 1
-    if seq_alumno.detection_rate < 0.5:
-        print("Aviso: solo se detecto al alumno en el %.0f%% de los frames."
-              % (seq_alumno.detection_rate * 100))
 
     resultado = score_technique(seq_alumno, seq_ref)
 
