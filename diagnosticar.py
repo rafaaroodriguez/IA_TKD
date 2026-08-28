@@ -129,6 +129,32 @@ def main():
                   "separacion_pies_cm", "duracion_s"):
         print("    %-20s %-16s %s" % (clave, m[clave], r[clave]))
 
+    # Comparacion de la postura a lo largo del tiempo. Es la que resolvio el
+    # primer caso real: el alumno hacia el movimiento de brazos pero nunca
+    # llegaba a separar los pies, y con solo las medias no se veia. Mirando el
+    # MAXIMO de toda la ejecucion se distingue "nunca llego a la postura" de
+    # "la hizo un momento y la deshizo".
+    print("\n  POSTURA A LO LARGO DE LA EJECUCION (anchos de hombro)")
+    ref_prep = prepare(ref)
+    for nombre, sec in (("tu", preparada), ("patron", ref_prep)):
+        canon_s, _ = F.canonical_frame(sec.world)
+        sep = np.linalg.norm(canon_s[:, F.IDX["right_ankle"]]
+                             - canon_s[:, F.IDX["left_ankle"]], axis=1)
+        print("    %-8s min %.2f   mediana %.2f   MAXIMO %.2f"
+              % (nombre, np.nanmin(sep), np.nanmedian(sep), np.nanmax(sep)))
+
+    canon_a, _ = F.canonical_frame(preparada.world)
+    canon_r, _ = F.canonical_frame(ref_prep.world)
+    max_a = np.nanmax(np.linalg.norm(canon_a[:, F.IDX["right_ankle"]]
+                                     - canon_a[:, F.IDX["left_ankle"]], axis=1))
+    max_r = np.nanmax(np.linalg.norm(canon_r[:, F.IDX["right_ankle"]]
+                                     - canon_r[:, F.IDX["left_ankle"]], axis=1))
+    if max_a < 0.6 * max_r:
+        print("\n    -> NO LLEGAS A LA POSTURA en ningun momento de la ejecucion.")
+        print("       Ni siquiera en tu mejor fotograma separas los pies lo que")
+        print("       marca el patron. No es un problema de medida: es que la")
+        print("       tecnica se esta haciendo solo con los brazos.")
+
     lado, detalle = F.executing_arm(preparada)
     print("\n  brazo ejecutor: %s (confianza %.2f)" % (lado, detalle["confianza"]))
     if detalle["confianza"] < 0.25:
