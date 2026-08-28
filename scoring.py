@@ -1,181 +1,404 @@
+"""
+scoring.py
+Motor de puntuacion.
+
+Cambios respecto a la version anterior, que no discriminaba (una ejecucion real
+sacaba 23-49 y el ruido aleatorio 28.6):
+
+  - se compara sobre caracteristicas invariantes a camara y tamano (features.py)
+  - todo lo temporal se mide en SEGUNDOS, no en frames
+  - se recorta automaticamente la pausa inicial y final
+  - las constantes magicas (/70, *4, *60, *200) se sustituyen por una escala
+    estimada de la propia referencia: cuanto puede variar una ejecucion que
+    sigue siendo correcta
+  - la lateralidad se comprueba de forma explicita
+"""
+
 import numpy as np
-JOINT_ANGLES = {
-    "left_elbow": ("left_shoulder", "left_elbow", "left_wrist"),
-    "right_elbow": ("right_shoulder", "right_elbow", "right_wrist"),
-    "left_knee": ("left_hip", "left_knee", "left_ankle"),
-    "right_knee": ("right_hip", "right_knee", "right_ankle")   
+
+import features as F
+from pose_utils import IDX, resample
+
+DEFAULT_WEIGHTS = {
+    "precision": 0.40,
+    "ritmo": 0.20,
+    "equilibrio": 0.20,
+    "potencia": 0.15,
+    "presentacion": 0.05,
 }
 
-KEYPOINT_NAMES = [
-    "left_shoulder", "right_shoulder",
-    "left_elbow", "right_elbow",
-    "left_wrist", "right_wrist",
-    "left_hip", "right_hip",
-    "left_knee", "right_knee",
-    "left_ankle", "right_ankle"
-]
-
-_IDX = {name: i for i, name in enumerate(KEYPOINT_NAMES)}
-
-def _smooth(arr, window=3):
-    if window <= 1 or len(arr) <= window:
-        return arr
-    kernel = np.ones(window) / window
-    if arr.ndim == 1:
-        return np.convolve(arr, kernel, mode = "valid")
-    return np.apply_along_axis(lambda col: np.convolve(col, kernel, mode = "valid"), axis=0, arr=arr)
-
-def _angle(a, b, c):
-    ba = a - b
-    bc = c - b
-    denom = (np.linalg.norm(ba) * np.linalg.norm(bc)) + 1e-8
-    cos_angle = np.clip(np.dot(ba, bc) / denom, -1.0, 1.0)
-    return np.degrees(np.arccos(cos_angle))
-
-def sequence_to_angles(pose_sequence):
-    """(n_frames, n_keypoints, 2) -> (n_frames, n_joints) de angulos en grados."""
-    n_frames = pose_sequence.shape[0]
-    joint_names = list(JOINT_ANGLES.keys())
-    angles = np.zeros((n_frames, len(joint_names)))
-
-    for f in range(n_frames):
-        for j, joint in enumerate(joint_names):
-            p1, p2, p3 = JOINT_ANGLES[joint]
-            a = pose_sequence[f, _IDX[p1]]
-            b = pose_sequence[f, _IDX[p2]]
-            c = pose_sequence[f, _IDX[p3]]
-            angles[f, j] = _angle(a, b, c)
-
-    return angles
+RATE_HZ = 30.0
+MIRROR_CAP = 35.0  # techo de nota si la tecnica se hace con el lado cambiado
 
 
-def dtw_align(seq_a, seq_b):
+# --------------------------------------------------------------------------
+# Preparacion
+# --------------------------------------------------------------------------
+
+def trim_idle(seq, quiet_fraction=0.12, margin_s=0.15):
     """
-    DTW simple (sin dependencias externas) entre dos secuencias
-    multivariadas (n_frames, n_features). Devuelve (distancia_normalizada, camino).
+    Recorta la entrada y la salida sin actividad. En el motor anterior, dos
+    segundos de pausa antes de empezar costaban 20 puntos de nota.
+    """
+    if len(seq) < 5:
+        return seq
+
+    feats = F.feature_matrix(seq)
+    speed = np.linalg.norm(np.diff(feats, axis=0), axis=1)
+    if speed.max() <= 1e-9:
+        return seq
+
+    active = np.where(speed > quiet_fraction * speed.max())[0]
+    if len(active) == 0:
+        return seq
+
+    dt = np.median(np.diff(seq.t)) if len(seq) > 1 else 1.0 / RATE_HZ
+    margin = max(1, int(margin_s / max(dt, 1e-6)))
+    i0 = max(0, active[0] - margin)
+    i1 = min(len(seq) - 1, active[-1] + 1 + margin)
+    if i1 - i0 < 5:
+        return seq
+    return seq.slice(slice(i0, i1 + 1))
+
+
+def prepare(seq):
+    """Recorta la pausa y lleva la secuencia a una rejilla temporal fija."""
+    return resample(trim_idle(seq), RATE_HZ)
+
+
+# --------------------------------------------------------------------------
+# DTW
+# --------------------------------------------------------------------------
+
+def dtw_align(seq_a, seq_b, band_fraction=0.25):
+    """
+    DTW con matriz de distancias vectorizada y banda de Sakoe-Chiba.
+
+    La version anterior recorria la matriz en Python puro sin banda, lo que con
+    un tul largo son millones de iteraciones. Ademas su reconstruccion del
+    camino terminaba al llegar a un borde y dejaba el tramo restante sin
+    recorrer; aqui se completa hasta el origen.
     """
     n, m = len(seq_a), len(seq_b)
-    cost = np.full((n + 1, m + 1), np.inf)
-    cost[0, 0] = 0
+    if n == 0 or m == 0:
+        raise ValueError("Secuencia vacia en el alineamiento.")
 
+    d = np.linalg.norm(seq_a[:, None, :] - seq_b[None, :, :], axis=2)
+
+    band = max(int(band_fraction * max(n, m)), abs(n - m) + 1)
+    cost = np.full((n + 1, m + 1), np.inf)
+    cost[0, 0] = 0.0
     for i in range(1, n + 1):
-        for j in range(1, m + 1):
-            d = np.linalg.norm(seq_a[i - 1] - seq_b[j - 1])
-            cost[i, j] = d + min(cost[i - 1, j], cost[i, j - 1], cost[i - 1, j - 1])
+        j_lo = max(1, int((i - 1) * m / n) + 1 - band)
+        j_hi = min(m, int((i - 1) * m / n) + 1 + band)
+        for j in range(j_lo, j_hi + 1):
+            cost[i, j] = d[i - 1, j - 1] + min(
+                cost[i - 1, j], cost[i, j - 1], cost[i - 1, j - 1])
 
     path = []
     i, j = n, m
     while i > 0 and j > 0:
         path.append((i - 1, j - 1))
-        options = [cost[i - 1, j - 1], cost[i - 1, j], cost[i, j - 1]]
+        options = (cost[i - 1, j - 1], cost[i - 1, j], cost[i, j - 1])
         step = int(np.argmin(options))
         if step == 0:
             i, j = i - 1, j - 1
         elif step == 1:
-            i, j = i - 1, j
+            i -= 1
         else:
-            i, j = i, j - 1
+            j -= 1
+    # completa el tramo que quede pegado a un borde
+    while i > 0:
+        i -= 1
+        path.append((i, 0))
+    while j > 0:
+        j -= 1
+        path.append((0, j))
     path.reverse()
 
-    total_distance = cost[n, m] / max(len(path), 1)
-    return total_distance, path
+    return float(cost[n, m] / max(len(path), 1)), np.array(path)
 
 
-def _center_of_mass(pose_sequence):
-    hips = pose_sequence[:, [_IDX["left_hip"], _IDX["right_hip"]], :]
-    return hips.mean(axis=1)  # (n_frames, 2)
+# --------------------------------------------------------------------------
+# Escala de tolerancia
+# --------------------------------------------------------------------------
+
+def _time_scaled(seq, factor):
+    s = seq.copy()
+    s.t = s.t * factor
+    return resample(s, RATE_HZ)
 
 
-def _clip01_100(x):
-    return float(max(0.0, min(100.0, x)))
+def _noisy(seq, sigma, seed):
+    rng = np.random.default_rng(seed)
+    s = seq.copy()
+    s.world = s.world + rng.normal(0.0, sigma, s.world.shape)
+    return s
 
 
-def score_technique(student_seq, reference_seq, weights=None):
+def estimate_tolerance(reference_seq, seed=0):
     """
-    Compara la secuencia de poses del alumno contra la de referencia
-    y devuelve un dict con la nota final (1-100) y el desglose.
+    Estima cuanta distancia DTW separa dos ejecuciones que siguen siendo "la
+    misma ejecucion correcta", generando variantes sinteticas de la referencia
+    (velocidad +-20%, ruido de deteccion).
+
+    Con un solo video de referencia esto es lo que sustituye a las constantes
+    inventadas. Cuando haya varias grabaciones por tecnica, esta misma funcion
+    puede estimarlo de los datos reales sin tocar nada mas.
     """
-    weights = weights or {
-        "precision": 0.40,
-        "ritmo": 0.20,
-        "equilibrio": 0.20,
-        "potencia": 0.15,
-        "presentacion": 0.05,
-    }
+    ref = prepare(reference_seq)
+    base = F.feature_matrix(ref)
 
-    student_angles_raw = sequence_to_angles(student_seq)
-    reference_angles_raw = sequence_to_angles(reference_seq)
+    variants = [
+        _time_scaled(ref, 1.2), _time_scaled(ref, 0.8),
+        _noisy(ref, 0.012, seed), _noisy(ref, 0.020, seed + 1),
+    ]
+    ds = [dtw_align(F.feature_matrix(v), base)[0] for v in variants]
+    return max(float(np.mean(ds)), 1e-3)
 
-    student_angles = _smooth(student_angles_raw, window=3)
-    reference_angles = _smooth(reference_angles_raw, window=3)
 
-    dtw_distance, path = dtw_align(student_angles, reference_angles)
-    precision_score = _clip01_100(100.0 - (dtw_distance / 70.0) * 100.0)
+def _score_from_distance(d, tolerance):
+    """
+    Mapea distancia DTW -> 0..100.
 
-    path_arr = np.array(path)
-    ideal_diag = np.linspace(0, len(reference_angles) - 1, len(path_arr))
-    ritmo_dev = np.mean(np.abs(path_arr[:, 1] - ideal_diag))
-    ritmo_score = _clip01_100(100.0 - ritmo_dev * 4.0)
+    Curva anclada en dos puntos con sentido fisico: a una tolerancia de
+    distancia (lo que varia una ejecucion que sigue siendo correcta) da 85, y
+    a cuatro tolerancias da 15. Una exponencial simple no puede cumplir las dos
+    condiciones a la vez: cae demasiado despacio y acababa dando 41 a una
+    tecnica completamente distinta.
+    """
+    d50 = 2.0 * max(tolerance, 1e-9)   # distancia a la que la nota es 50
+    return float(np.clip(100.0 / (1.0 + (d / d50) ** 2.5), 0.0, 100.0))
 
-    com_student = _smooth(_center_of_mass(student_seq), window=3)
-    com_reference = _smooth(_center_of_mass(reference_seq), window=3)
-    student_jitter = np.mean(np.linalg.norm(np.diff(com_student, axis=0), axis=1))
-    reference_jitter = max(
-        np.mean(np.linalg.norm(np.diff(com_reference, axis=0), axis=1)), 0.01
-    )
-    ratio = student_jitter / reference_jitter
-    equilibrio_score = _clip01_100(100.0 - abs(ratio - 1.0) * 60.0)
 
-    student_speed = np.mean(
-        np.percentile(np.abs(np.diff(student_angles, axis=0)), 90, axis=0)
-    )
-    reference_speed = max(
-        np.mean(np.percentile(np.abs(np.diff(reference_angles, axis=0)), 90, axis=0)),
-        1.0,
-    )
-    speed_ratio = student_speed / reference_speed
-    potencia_score = _clip01_100(100.0 - abs(speed_ratio - 1.0) * 60.0)
+# --------------------------------------------------------------------------
+# Metricas individuales
+# --------------------------------------------------------------------------
 
-    wrist_idx = [_IDX["left_wrist"], _IDX["right_wrist"]]
-    wrist_seq = _smooth(student_seq[:, wrist_idx, :].reshape(len(student_seq), -1), window=3)
-    wrist_seq = wrist_seq.reshape(-1, 2, 2)
-    student_wrist_jitter = np.mean(np.linalg.norm(np.diff(wrist_seq, axis=0), axis=2))
-    presentacion_score = _clip01_100(100.0 - student_wrist_jitter * 200.0)
+def _ritmo_score(path, student, reference):
+    """
+    Desviacion temporal RELATIVA a la duracion, no en frames absolutos.
+    La version anterior medía frames: con 451 frames de referencia, 25 frames
+    de desfase ya daban 0, y por eso salia 0.0 en 8 de cada 12 sesiones.
+    """
+    if len(path) < 2:
+        return 0.0
+    ts = student.t[path[:, 0]] - student.t[0]
+    tr = reference.t[path[:, 1]] - reference.t[0]
+    ds, dr = max(student.duration, 1e-6), max(reference.duration, 1e-6)
+    desvio = float(np.mean(np.abs(ts / ds - tr / dr)))  # fraccion de la duracion
+    ritmo = 100.0 - desvio * 400.0
+    # penaliza tambien una duracion total muy distinta
+    ratio = ds / dr
+    ritmo -= abs(np.log(ratio)) * 40.0
+    return float(np.clip(ritmo, 0.0, 100.0))
+
+
+def _equilibrio_score(student, reference):
+    """
+    Equilibrio: cuanto se desvia la cadera de estar centrada sobre la base de
+    apoyo, y cuanto oscila. Se mide en el marco del cuerpo, asi que no depende
+    de que la camara se mueva ni de la distancia.
+    """
+    def wobble(seq):
+        canon, _ = F.canonical_frame(seq.world)
+        base = (canon[:, IDX["left_ankle"], :] + canon[:, IDX["right_ankle"], :]) / 2.0
+        lateral = base[:, 0]  # desplazamiento izquierda-derecha respecto a la cadera
+        dt = np.maximum(np.diff(seq.t), 1e-6)
+        vel = np.abs(np.diff(lateral)) / dt
+        return float(np.std(lateral)), float(np.mean(vel))
+
+    s_std, s_vel = wobble(student)
+    r_std, r_vel = wobble(reference)
+    d_std = abs(s_std - r_std) / max(r_std, 0.02)
+    d_vel = abs(s_vel - r_vel) / max(r_vel, 0.05)
+    return float(np.clip(100.0 - (d_std * 45.0 + d_vel * 35.0), 0.0, 100.0))
+
+
+def _potencia_score(student, reference):
+    """Velocidad angular punta en GRADOS POR SEGUNDO (antes: por frame)."""
+    def peak_speed(seq):
+        ang = F.joint_angles(seq.world)
+        dt = np.maximum(np.diff(seq.t), 1e-6)[:, None]
+        vel = np.abs(np.diff(ang, axis=0)) / dt
+        return float(np.mean(np.percentile(vel, 90, axis=0)))
+
+    s, r = peak_speed(student), max(peak_speed(reference), 1.0)
+    ratio = s / r
+    return float(np.clip(100.0 - abs(np.log(max(ratio, 1e-3))) * 110.0, 0.0, 100.0))
+
+
+def _presentacion_score(student, reference):
+    """Suavidad del brazo ejecutor: sacudidas por segundo al cuadrado."""
+    def jerk(seq):
+        canon, _ = F.canonical_frame(seq.world)
+        side = F.executing_arm(seq)[0]
+        key = "left_wrist" if side == "izquierdo" else "right_wrist"
+        p = canon[:, IDX[key], :]
+        dt = float(np.median(np.diff(seq.t)))
+        acc = np.diff(p, n=2, axis=0) / max(dt ** 2, 1e-9)
+        return float(np.mean(np.linalg.norm(acc, axis=1)))
+
+    s, r = jerk(student), max(jerk(reference), 1e-3)
+    return float(np.clip(100.0 - max(s / r - 1.0, 0.0) * 55.0, 0.0, 100.0))
+
+
+# --------------------------------------------------------------------------
+# Puntuacion
+# --------------------------------------------------------------------------
+
+def _combinar(scores, weights, umbral_bajo=20.0, umbral_alto=70.0):
+    """
+    Combina los criterios, pero condicionando los secundarios a la precision.
+
+    Ritmo, equilibrio, potencia y presentacion son medidas RELATIVAS: comparan
+    velocidades y suavidades contra la referencia, y cualquier movimiento
+    competente las satisface. Sin este condicionamiento, una tecnica
+    completamente distinta sacaba potencia 97.9 y presentacion 100, y se iba a
+    una nota de 59. No tiene sentido puntuar "buen ritmo" en la tecnica
+    equivocada: si la precision dice que no es este movimiento, lo demas no
+    significa nada.
+
+    Con precision >= 70 no hay penalizacion, para no castigar una ejecucion
+    buena de verdad.
+    """
+    precision = scores["precision"]
+    gate = np.clip((precision - umbral_bajo) / (umbral_alto - umbral_bajo), 0.0, 1.0)
+
+    total = scores["precision"] * weights["precision"]
+    for k, w in weights.items():
+        if k != "precision":
+            total += scores[k] * w * gate
+    return float(total)
+
+
+def detect_mirror(student, fs, fr, distance, margen=0.85):
+    """
+    Detecta si el alumno ha hecho la tecnica con el lado cambiado.
+
+    Compara la distancia del alumno a la referencia con la de su version
+    reflejada: si encaja claramente mejor reflejado, es que lo hizo al reves.
+
+    Un intento anterior comparaba una "firma de lateralidad" (la diferencia
+    izquierda-derecha de munecas y tobillos), pero esa magnitud resulta ser
+    INVARIANTE al reflejo -- al reflejar se intercambian los dos lados y la
+    diferencia queda igual -- asi que no podia detectar nada. Comparar las dos
+    distancias es directo y no tiene ese punto ciego.
+    """
+    d_espejo, _ = dtw_align(F.feature_matrix(F.mirror_sequence(student)), fr)
+    if distance <= 1e-9:
+        return False, 1.0
+    ratio = d_espejo / distance
+    return bool(d_espejo < distance * margen), float(ratio)
+
+
+def score_technique(student_seq, reference_seq, weights=None, tolerance=None):
+    """
+    Compara la ejecucion del alumno con la referencia.
+
+    Devuelve nota sobre 10 y sobre 100, desglose por criterio, metricas
+    legibles (postura en cm, altura del bloqueo, brazo ejecutor...) y la lista
+    de errores explicitos detectados.
+    """
+    weights = weights or DEFAULT_WEIGHTS
+
+    student = prepare(student_seq)
+    reference = prepare(reference_seq)
+    if tolerance is None:
+        tolerance = estimate_tolerance(reference_seq)
+
+    fs = F.feature_matrix(student)
+    fr = F.feature_matrix(reference)
+    distance, path = dtw_align(fs, fr)
 
     scores = {
-        "precision": round(precision_score, 1),
-        "ritmo": round(ritmo_score, 1),
-        "equilibrio": round(equilibrio_score, 1),
-        "potencia": round(potencia_score, 1),
-        "presentacion": round(presentacion_score, 1),
+        "precision": _score_from_distance(distance, tolerance),
+        "ritmo": _ritmo_score(path, student, reference),
+        "equilibrio": _equilibrio_score(student, reference),
+        "potencia": _potencia_score(student, reference),
+        "presentacion": _presentacion_score(student, reference),
     }
 
-    nota_final = sum(scores[k] * weights[k] for k in weights)
-    nota_final = max(1.0, min(100.0, nota_final))
+    nota = _combinar(scores, weights)
+
+    errores = []
+    espejo, corr = detect_mirror(student, fs, fr, distance)
+    if espejo:
+        m_ref = F.technique_metrics(reference)
+        errores.append(
+            "Tecnica ejecutada con el lado cambiado: la referencia la hace con "
+            "el brazo %s." % m_ref["brazo_ejecutor"])
+        nota = min(nota, MIRROR_CAP)
+
+    metricas = F.technique_metrics(student)
+    metricas_ref = F.technique_metrics(reference)
+    errores += _errores_de_metricas(metricas, metricas_ref)
 
     return {
-        "nota_final": round(nota_final, 1),
-        "desglose": scores,
+        "nota_10": round(nota / 10.0, 1),
+        "nota_final": round(float(np.clip(nota, 0.0, 100.0)), 1),
+        "desglose": {k: round(v, 1) for k, v in scores.items()},
         "pesos": weights,
+        "metricas": metricas,
+        "metricas_referencia": metricas_ref,
+        "errores": errores,
+        "diagnostico": {
+            "distancia_dtw": round(distance, 4),
+            "tolerancia": round(tolerance, 4),
+            "ratio_espejo": round(corr, 3),
+            "espejo": bool(espejo),
+        },
     }
+
+
+def _errores_de_metricas(m, ref, tol_postura=0.25, tol_altura=0.18):
+    """
+    Errores concretos, en el lenguaje del dojang.
+
+    Todo se expresa COMPARANDO con la referencia en vez de contra un valor
+    absoluto: el alumno y la referencia pasan por la misma cadena de deteccion,
+    asi que la comparacion es fiable aunque la medida absoluta no lo sea.
+    """
+    out = []
+
+    d = m["apertura_lateral_hombros"] - ref["apertura_lateral_hombros"]
+    if abs(d) > tol_postura:
+        cm = abs(m["apertura_lateral_cm"] - ref["apertura_lateral_cm"])
+        out.append("Apertura de la postura %s: %.0f cm %s que la referencia."
+                   % ("estrecha" if d < 0 else "ancha", cm,
+                      "menos" if d < 0 else "mas"))
+
+    d = m["postura_fondo_hombros"] - ref["postura_fondo_hombros"]
+    if abs(d) > tol_postura and min(m["fiabilidad_profundidad"],
+                                    ref["fiabilidad_profundidad"]) > 0.5:
+        out.append("Postura %s de lo que marca la referencia."
+                   % ("mas corta" if d < 0 else "mas larga"))
+
+    d = m["altura_tecnica_ratio"] - ref["altura_tecnica_ratio"]
+    if abs(d) > tol_altura:
+        out.append("Altura de la tecnica %s: sale %s y la referencia es %s."
+                   % ("baja" if d < 0 else "alta",
+                      m["altura_tecnica"], ref["altura_tecnica"]))
+
+    return out
 
 
 def feedback_from_scores(result):
-    """Genera observaciones legibles a partir del desglose de notas."""
+    """Observaciones legibles: primero los errores concretos, luego los criterios."""
     labels = {
         "precision": "precision tecnica",
         "ritmo": "ritmo y tiempo",
         "equilibrio": "equilibrio",
-        "potencia": "potencia aparente",
+        "potencia": "potencia",
         "presentacion": "suavidad / presentacion",
     }
-    desglose = result["desglose"]
-    ordenado = sorted(desglose.items(), key=lambda kv: kv[1])
 
-    comentarios = []
+    comentarios = list(result.get("errores", []))
+
+    ordenado = sorted(result["desglose"].items(), key=lambda kv: kv[1])
     for criterio, valor in ordenado[:2]:
-        comentarios.append(f"Reforzar {labels[criterio]} (nota parcial: {valor}/100).")
-    for criterio, valor in ordenado[-1:]:
-        comentarios.append(f"Buen nivel en {labels[criterio]} (nota parcial: {valor}/100).")
+        comentarios.append("Reforzar %s (%.0f/100)." % (labels[criterio], valor))
+    mejor, valor = ordenado[-1]
+    comentarios.append("Buen nivel en %s (%.0f/100)." % (labels[mejor], valor))
 
     return comentarios

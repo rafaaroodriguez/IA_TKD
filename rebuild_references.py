@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+"""
+rebuild_references.py
+Regenera el patron de pose de cada video de Videos/ en el formato nuevo
+(reference_pose.npz: world 3D + timestamps + confianza).
+
+Informa de la tasa de deteccion de cada video. Es un dato importante: las
+referencias antiguas descartaban en silencio los frames sin deteccion y solo
+conservaban el 40-50% del video, lo que destrozaba la linea de tiempo.
+
+    python rebuild_references.py [--force] [--solo TEXTO]
+"""
+
+import argparse
+import os
+import sys
+import time
+
+from pose_utils import extract_pose_sequence
+
+VIDEOS_DIR = "Videos"
+REFERENCE_NAME = "reference_pose.npz"
+
+
+def find_videos(root=VIDEOS_DIR):
+    for dirpath, _dirnames, filenames in os.walk(root):
+        for fn in sorted(filenames):
+            if fn.lower().endswith((".mp4", ".mov", ".avi", ".mkv")):
+                yield os.path.join(dirpath, fn)
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Regenera las referencias de pose.")
+    ap.add_argument("--force", action="store_true",
+                    help="Regenera aunque el .npz ya exista")
+    ap.add_argument("--solo", help="Solo los videos cuya ruta contenga este texto")
+    args = ap.parse_args()
+
+    videos = list(find_videos())
+    if args.solo:
+        videos = [v for v in videos if args.solo.lower() in v.lower()]
+    if not videos:
+        print("No se encontro ningun video en %s/" % VIDEOS_DIR)
+        return 1
+
+    print("Regenerando %d referencia(s)\n" % len(videos))
+    problemas = []
+
+    for video in videos:
+        out = os.path.join(os.path.dirname(video), REFERENCE_NAME)
+        nombre = os.path.relpath(video, VIDEOS_DIR)
+
+        if os.path.exists(out) and not args.force:
+            print("  = %-62s (ya existe, usa --force)" % nombre[:62])
+            continue
+
+        t0 = time.time()
+        seq = extract_pose_sequence(video)
+        seq.save(out)
+        rate = seq.detection_rate
+
+        marca = "OK" if rate >= 0.9 else ("!!" if rate < 0.6 else " *")
+        print("  %s %-62s %4d frames  %5.1fs  deteccion %5.1f%%  (%.0fs)"
+              % (marca, nombre[:62], len(seq), seq.duration, rate * 100,
+                 time.time() - t0))
+        if rate < 0.9:
+            problemas.append((nombre, rate))
+
+    if problemas:
+        print("\nAtencion: deteccion baja en %d video(s). Suele ser encuadre "
+              "lejano, poca luz o que la persona sale parcialmente." % len(problemas))
+        for nombre, rate in problemas:
+            print("  - %s (%.1f%%)" % (nombre, rate * 100))
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,3 +1,5 @@
-numpy
-opencv-python
+# Requiere Python 3.12 (mediapipe no publica ruedas para 3.13+)
+numpy>=1.26,<2.2
+opencv-python>=4.9,<5
 mediapipe==0.10.14
+pytest>=8.0
