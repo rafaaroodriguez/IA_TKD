@@ -299,9 +299,19 @@ def _recuadro_pose(frame, xy, titulo, color, ancho=380, alto=290):
     return panel
 
 
-def _frame_referencia(tecnica, indice):
+def _frame_referencia(tecnica, segundo):
+    """
+    Saca del video el fotograma del segundo indicado.
+
+    Va por TIEMPO y no por indice a proposito: cuando el patron se ha generado
+    recortando un tramo (--desde/--hasta), el indice dentro de la secuencia ya
+    no coincide con el numero de fotograma del video. Buscando por indice se
+    acababa mostrando el fotograma 49 del video, que es la caratula, en vez del
+    segundo 45 que es donde esta la tecnica.
+    """
     cap = cv2.VideoCapture(tecnica.video)
-    cap.set(cv2.CAP_PROP_POS_FRAMES, indice)
+    fps = cap.get(cv2.CAP_PROP_FPS) or 25.0
+    cap.set(cv2.CAP_PROP_POS_FRAMES, int(round(segundo * fps)))
     ok, frame = cap.read()
     cap.release()
     return frame if ok else None
@@ -372,7 +382,7 @@ def pantalla_resultado(alumno, tecnica, resultado, frames_alumno, seq_alumno,
         i_ref = F.key_pose_index(seq_ref)
         frame_alumno = frames_alumno[min(i_alumno, len(frames_alumno) - 1)] if frames_alumno else None
         panel_a = _recuadro_pose(frame_alumno, seq_alumno.xy[i_alumno], "ALUMNO", AMBAR)
-        panel_b = _recuadro_pose(_frame_referencia(tecnica, i_ref),
+        panel_b = _recuadro_pose(_frame_referencia(tecnica, float(seq_ref.t[i_ref])),
                                  seq_ref.xy[i_ref], "PATRON", VERDE)
         lienzo[130:130 + panel_a.shape[0], 760:760 + panel_a.shape[1]] = panel_a
         lienzo[440:440 + panel_b.shape[0], 760:760 + panel_b.shape[1]] = panel_b
@@ -484,12 +494,11 @@ def main():
     print("Tecnica: %s" % tecnica.etiqueta)
     if not tecnica.fiable:
         print("AVISO: el patron de esta tecnica solo tiene deteccion en el %.0f%% "
-              "de los fotogramas.
-       Las medidas pueden salir incoherentes. "
-              "Regeneralo recortando el tramo bueno:
-       python "
-              "rebuild_references.py --force --solo \"%s\" --desde S --hasta S"
-              % (tecnica.calidad * 100, tecnica.nombre[:30]))
+              "de los fotogramas. Las medidas pueden salir incoherentes. "
+                "Regeneralo recortando el tramo bueno: python "
+                        "rebuild_references.py --force --solo \"%s\" --desde S --hasta S"
+                % (tecnica.calidad * 100, tecnica.nombre[:30])
+            )
     seq_ref = tecnica.cargar_referencia()
 
     print("Abriendo camara...")

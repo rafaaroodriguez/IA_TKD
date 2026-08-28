@@ -254,15 +254,24 @@ def stance_metrics(canon, scale, i, ventana=8):
     }
 
 
-def block_height(canon, i, side):
+def block_height(canon, i, side, ventana=8):
     """
-    Altura de la muneca ejecutora en el frame i, como fraccion del recorrido
-    cadera (0) -> hombro (1). Es lo que separa najunde / kaunde / nopunde.
+    Altura de la muneca ejecutora alrededor del frame i, como fraccion del
+    recorrido cadera (0) -> hombro (1). Es lo que separa najunde / kaunde /
+    nopunde.
+
+    Igual que en la postura, se toma la mediana de una ventana y no el valor de
+    un solo frame: medido en uno solo, la dispersion entre ejecuciones correctas
+    llegaba a 0.66 sobre un valor base de 0.31, o sea mas del doble del propio
+    valor, y saltaban avisos de altura en ejecuciones que estaban bien.
     """
     key = "left_wrist" if side == "izquierdo" else "right_wrist"
-    sho_y = (canon[i, IDX["left_shoulder"], 1] + canon[i, IDX["right_shoulder"], 1]) / 2.0
-    wrist_y = canon[i, IDX[key], 1]
-    return float(wrist_y / max(sho_y, 1e-6))
+    lo = max(0, i - ventana)
+    hi = min(len(canon), i + ventana + 1)
+    sho_y = (canon[lo:hi, IDX["left_shoulder"], 1]
+             + canon[lo:hi, IDX["right_shoulder"], 1]) / 2.0
+    wrist_y = canon[lo:hi, IDX[key], 1]
+    return float(np.nanmedian(wrist_y / np.maximum(sho_y, 1e-6)))
 
 
 def _altura_nombre(ratio):

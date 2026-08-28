@@ -94,6 +94,12 @@ los fps, y que **si** se hunde con los errores reales:
   Bakat Palmok es un avatar 3D de dubaitkd.com y el de An Palmok es una persona
   real de otra procedencia. Sustituir por grabaciones del dojang antes de usar
   esto como producto.
+- **Con referencias cortas la pose clave es inestable.** Con un clip de 2.5 s,
+  el frame de la pose clave se desplaza mucho entre repeticiones y la altura
+  medida llega a variar 0.67 entre ejecuciones que son correctas. Por eso el
+  umbral de altura esta en 0.70: sigue detectando un bloqueo a la altura
+  equivocada (kaunde y nopunde estan separados por ~1.0) pero no salta por
+  ruido. Con referencias mas largas del dojang se podra afinar.
 - **La etiqueta najunde/kaunde/nopunde esta calibrada con solo dos ejemplos**,
   los dos videos que llevan la altura en el nombre. Acierta en ambos, pero no
   hay ningun ejemplo de najunde. Rehacer la calibracion con grabaciones del

@@ -45,10 +45,15 @@ def trim_idle(seq, quiet_fraction=0.12, margin_s=0.15):
 
     feats = F.feature_matrix(seq)
     speed = np.linalg.norm(np.diff(feats, axis=0), axis=1)
-    if speed.max() <= 1e-9:
+    if not np.isfinite(speed).any() or np.nanmax(speed) <= 1e-9:
         return seq
 
-    active = np.where(speed > quiet_fraction * speed.max())[0]
+    # El umbral se calcula sobre el percentil 90, no sobre el maximo. Un solo
+    # pico de deteccion disparaba el maximo y entonces "todo lo que no llegue
+    # al 12% del pico" se llevaba por delante la tecnica entera: una captura
+    # real se quedaba en 0.5 s cuando la referencia dura 1.9 s.
+    referencia_vel = float(np.nanpercentile(speed, 90))
+    active = np.where(speed > quiet_fraction * referencia_vel)[0]
     if len(active) == 0:
         return seq
 
@@ -378,6 +383,16 @@ def score_technique(student_seq, reference_seq, weights=None, tolerance=None):
     metricas = F.technique_metrics(student)
     metricas_ref = F.technique_metrics(reference)
 
+    # Una ejecucion mucho mas corta que el patron casi nunca es "lo ha hecho
+    # rapido": es que no se ha grabado la tecnica entera, o el alumno estaba
+    # parado casi todo el rato. Conviene decirlo, porque explica la nota baja
+    # mucho mejor que "no se corresponde con esta tecnica".
+    if student.duration < 0.45 * reference.duration:
+        errores.append(
+            "La ejecucion dura %.1f s y el patron %.1f s: puede que no se haya "
+            "grabado la tecnica entera."
+            % (student.duration, reference.duration))
+
     if espejo:
         pass  # ya se ha dicho lo importante: la hizo con el lado cambiado
     elif scores["precision"] < 25.0:
@@ -418,8 +433,16 @@ TOL_POSTURA = 0.45
 # renders 3D.
 MIN_FIABILIDAD = 0.40
 
+# Umbral de la altura, tambien calibrado con la dispersion entre ejecuciones
+# correctas: llega a 0.67 con la referencia corta de 2.5 s, porque en un clip
+# tan breve la pose clave se desplaza mucho de una repeticion a otra. Sigue
+# siendo util: kaunde y nopunde estan separados por ~1.0, asi que el aviso salta
+# cuando de verdad se ha bloqueado a otra altura, no por ruido de medida.
+# Con referencias mas largas del dojang se podra bajar.
+TOL_ALTURA = 0.70
 
-def _errores_de_metricas(m, ref, tol_postura=TOL_POSTURA, tol_altura=0.18):
+
+def _errores_de_metricas(m, ref, tol_postura=TOL_POSTURA, tol_altura=TOL_ALTURA):
     """
     Errores concretos, en el lenguaje del dojang.
 
@@ -444,9 +467,12 @@ def _errores_de_metricas(m, ref, tol_postura=TOL_POSTURA, tol_altura=0.18):
 
     d = m["altura_tecnica_ratio"] - ref["altura_tecnica_ratio"]
     if abs(d) > tol_altura:
-        out.append("Altura de la tecnica %s: sale %s y la referencia es %s."
-                   % ("baja" if d < 0 else "alta",
-                      m["altura_tecnica"], ref["altura_tecnica"]))
+        if m["altura_tecnica"] != ref["altura_tecnica"]:
+            out.append("Tecnica ejecutada a la altura equivocada: sale %s y "
+                       "deberia ser %s." % (m["altura_tecnica"], ref["altura_tecnica"]))
+        else:
+            out.append("Altura de la tecnica algo %s que la referencia."
+                       % ("baja" if d < 0 else "alta"))
 
     return out
 
