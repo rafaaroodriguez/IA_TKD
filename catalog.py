@@ -64,6 +64,31 @@ class Tecnica:
             return "%s / %s / %s" % (self.tipo, self.familia, self.nombre)
         return "%s / %s" % (self.tipo, self.nombre)
 
+    @property
+    def referencias_extra(self):
+        """
+        Ejecuciones adicionales en `<carpeta>/refs/`.
+
+        Cuantas mas haya, mejor: con una sola referencia el sistema no puede
+        distinguir "otro practicante haciendolo bien" de "otra tecnica", porque
+        hay que inventarse cuanto puede variar una ejecucion correcta. Con
+        varias, esa variacion se mide.
+        """
+        carpeta = os.path.join(self.carpeta, "refs")
+        if not os.path.isdir(carpeta):
+            return []
+        return sorted(os.path.join(carpeta, f) for f in os.listdir(carpeta)
+                      if f.lower().endswith(".npz"))
+
+    def cargar_referencias(self):
+        """Todas las ejecuciones de referencia disponibles."""
+        return [self.cargar_referencia()] + [PoseSequence.load(p)
+                                             for p in self.referencias_extra]
+
+    @property
+    def n_referencias(self):
+        return (1 if self.lista_para_evaluar else 0) + len(self.referencias_extra)
+
     def cargar_referencia(self):
         if not self.lista_para_evaluar:
             raise FileNotFoundError(
@@ -122,5 +147,6 @@ if __name__ == "__main__":
             print("  [SIN PATRON] %s" % t.etiqueta)
             continue
         marca = "listo" if t.fiable else "REVISAR"
-        print("  [%-8s] %-58s deteccion %.0f%%"
-              % (marca, t.etiqueta[:58], t.calidad * 100))
+        extra = ("  %d ejecuciones" % t.n_referencias) if t.n_referencias > 1 else "  1 sola"
+        print("  [%-8s] %-50s deteccion %3.0f%%%s"
+              % (marca, t.etiqueta[:50], t.calidad * 100, extra))

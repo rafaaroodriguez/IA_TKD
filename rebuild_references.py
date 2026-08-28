@@ -50,7 +50,13 @@ def main():
     problemas = []
 
     for video in videos:
-        out = os.path.join(os.path.dirname(video), REFERENCE_NAME)
+        carpeta = os.path.dirname(video)
+        # los videos que estan en una subcarpeta refs/ son ejecuciones extra de
+        # la misma tecnica: cada uno guarda su propio .npz al lado
+        if os.path.basename(carpeta).lower() == "refs":
+            out = os.path.splitext(video)[0] + ".npz"
+        else:
+            out = os.path.join(carpeta, REFERENCE_NAME)
         nombre = os.path.relpath(video, VIDEOS_DIR)
 
         if os.path.exists(out) and not args.force:

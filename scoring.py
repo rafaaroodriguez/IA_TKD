@@ -17,7 +17,7 @@ sacaba 23-49 y el ruido aleatorio 28.6):
 import numpy as np
 
 import features as F
-from pose_utils import IDX, resample
+from pose_utils import IDX, KEYPOINT_NAMES, resample
 
 DEFAULT_WEIGHTS = {
     "precision": 0.40,
@@ -253,6 +253,70 @@ def variacion_suave(seq, sigma, seed, ventana_s=0.35):
     return s
 
 
+# Esqueleto como cadena de huesos, para poder cambiar las proporciones del
+# cuerpo sin tocar los angulos. "hip_c" y "shoulder_c" son puntos virtuales
+# (centro de caderas y de hombros).
+_HUESOS = [
+    ("hip_c", "left_hip", "pelvis"), ("hip_c", "right_hip", "pelvis"),
+    ("hip_c", "shoulder_c", "tronco"),
+    ("shoulder_c", "left_shoulder", "hombros"),
+    ("shoulder_c", "right_shoulder", "hombros"),
+    ("shoulder_c", "nose", "cuello"),
+    ("left_shoulder", "left_elbow", "brazo"),
+    ("right_shoulder", "right_elbow", "brazo"),
+    ("left_elbow", "left_wrist", "antebrazo"),
+    ("right_elbow", "right_wrist", "antebrazo"),
+    ("left_wrist", "left_index", "mano"), ("right_wrist", "right_index", "mano"),
+    ("left_hip", "left_knee", "muslo"), ("right_hip", "right_knee", "muslo"),
+    ("left_knee", "left_ankle", "pierna"), ("right_knee", "right_ankle", "pierna"),
+    ("left_ankle", "left_heel", "pie"), ("right_ankle", "right_heel", "pie"),
+    ("left_heel", "left_foot_index", "pie"),
+    ("right_heel", "right_foot_index", "pie"),
+]
+
+
+def variacion_morfologica(seq, amplitud=0.12, seed=0):
+    """
+    Genera "la misma ejecucion hecha por otra persona": mantiene todos los
+    angulos y cambia las proporciones del cuerpo (brazos, piernas, tronco,
+    ancho de hombros).
+
+    Es la pieza que faltaba en la estimacion de tolerancia. Todas las demas
+    variantes perturban la referencia contra si misma, asi que la tolerancia
+    respondia a "cuanto varia ESTE practicante entre repeticiones" y no a
+    "cuanto se separan dos practicantes distintos haciendolo bien". Con una
+    ejecucion real de otra persona, correcta y con todas las medidas
+    coincidiendo, la distancia salia 4.5 veces la tolerancia y el sistema la
+    daba por tecnica equivocada. Sin esto, el sistema solo puntua bien a quien
+    grabo la referencia.
+    """
+    rng = np.random.default_rng(seed)
+    factores = {}
+
+    s = seq.copy()
+    p = s.world
+    n = len(p)
+
+    def pos(nombre):
+        if nombre == "hip_c":
+            return (p[:, IDX["left_hip"]] + p[:, IDX["right_hip"]]) / 2.0
+        if nombre == "shoulder_c":
+            return (p[:, IDX["left_shoulder"]] + p[:, IDX["right_shoulder"]]) / 2.0
+        return p[:, IDX[nombre]]
+
+    nuevo = {"hip_c": np.zeros((n, 3))}
+    for padre, hijo, grupo in _HUESOS:
+        if grupo not in factores:
+            factores[grupo] = 1.0 + rng.uniform(-amplitud, amplitud)
+        hueso = pos(hijo) - pos(padre)
+        nuevo[hijo] = nuevo[padre] + hueso * factores[grupo]
+
+    for nombre in KEYPOINT_NAMES:
+        if nombre in nuevo:
+            s.world[:, IDX[nombre]] = nuevo[nombre]
+    return s
+
+
 def _warp_time(seq, intensidad, seed):
     """Estira y encoge el ritmo de forma no lineal, como una ejecucion real."""
     rng = np.random.default_rng(seed)
@@ -286,6 +350,13 @@ def estimate_tolerance(reference_seq, seed=0):
         _warp_time(ref, 0.25, seed), _warp_time(ref, -0.25, seed + 1),
         variacion_suave(ref, 0.012, seed),
     ]
+
+    # No se mete aqui variacion_morfologica (otro practicante) a proposito.
+    # Ensancha la tolerancia de 0.43 a 0.91, y con eso una tecnica DISTINTA
+    # pasa de 3 a 44 sobre 100: se pierde la capacidad de discriminar. Es el
+    # limite de tener una sola referencia, y no se arregla calibrando. Cuando
+    # hay varias ejecuciones reales por tecnica, la tolerancia sale de ellas
+    # (ver estimate_tolerance_multi) y el problema desaparece de raiz.
     ds = [dtw_align(F.feature_matrix(v), base)[0] for v in variants]
 
     # El maximo, no la media. La tolerancia es "la mayor desviacion que sigue
@@ -294,6 +365,53 @@ def estimate_tolerance(reference_seq, seed=0):
     # Promediandolas, las temporales hundian la tolerancia y una ejecucion
     # correcta se quedaba en un 6.2 sobre 10.
     return max(float(np.max(ds)), 1e-3)
+
+
+def estimate_tolerance_multi(referencias, seed=0):
+    """
+    Tolerancia a partir de VARIAS ejecuciones correctas de la misma tecnica.
+
+    Es lo que de verdad resuelve el problema. Con una sola referencia hay que
+    inventarse como varia una ejecucion correcta, y esa invencion no incluye
+    "otro practicante": medido con una ejecucion real correcta de otra persona,
+    la distancia daba 4.5 veces la tolerancia y el sistema la rechazaba. Pero
+    ensanchar la tolerancia a mano para que quepa tampoco vale, porque entonces
+    tambien cabe una tecnica distinta (de 3 a 44 sobre 100).
+
+    Con dos o mas ejecuciones reales la tolerancia se mide en vez de inventarse:
+    es lo que se separan entre si dos ejecuciones que ambas son correctas.
+
+    Basta con dejar los videos en `Videos/<tipo>/<nombre>/refs/` y ejecutar
+    rebuild_references.py.
+    """
+    preparadas = [prepare(r) for r in referencias]
+    if len(preparadas) < 2:
+        return estimate_tolerance(referencias[0], seed)
+
+    feats = [F.feature_matrix(p) for p in preparadas]
+    distancias = [dtw_align(feats[i], feats[j])[0]
+                  for i in range(len(feats))
+                  for j in range(i + 1, len(feats))]
+
+    medida = max(float(np.max(distancias)), 1e-3)
+
+    # Aviso importante y medido: si las referencias se separan MUCHO entre si,
+    # la tolerancia se ensancha tanto que deja pasar cualquier cosa. Con dos
+    # practicantes distintos la separacion medida fue 1.95, y con esa
+    # tolerancia una tecnica distinta sacaba 84 sobre 100 y un tul entero 81.
+    # La distancia DTW global no separa "otra persona" de "otra tecnica", asi
+    # que ampliar la tolerancia sin mas no basta: hay que apoyarse en las
+    # medidas concretas (postura, altura, lateralidad), que si discriminan.
+    sintetica = estimate_tolerance(referencias[0], seed)
+    if medida > 2.5 * sintetica:
+        import warnings
+        warnings.warn(
+            "Las %d referencias de esta tecnica se separan mucho entre si "
+            "(%.2f frente a %.2f de variacion esperada). La nota por parecido "
+            "global sera poco fiable; los errores concretos de postura, altura "
+            "y lateralidad siguen valiendo." % (len(referencias), medida, sintetica),
+            RuntimeWarning, stacklevel=2)
+    return medida
 
 
 def _score_from_distance(d, tolerance):
@@ -441,10 +559,26 @@ def score_technique(student_seq, reference_seq, weights=None, tolerance=None):
     """
     weights = weights or DEFAULT_WEIGHTS
 
+    # reference_seq puede ser una sola ejecucion o una lista. Con varias, se
+    # compara contra la que mejor encaje: dos practicantes correctos pueden
+    # diferenciarse tanto entre si como de una tecnica distinta, asi que tener
+    # varias ejecuciones de referencia es lo que hace que la nota signifique
+    # algo para alguien que no sea quien grabo el patron.
+    referencias = (list(reference_seq)
+                   if isinstance(reference_seq, (list, tuple))
+                   else [reference_seq])
+
     student = prepare(student_seq)
-    reference = prepare(reference_seq)
     if tolerance is None:
-        tolerance = estimate_tolerance(reference_seq)
+        tolerance = estimate_tolerance_multi(referencias)
+
+    if len(referencias) == 1:
+        reference = prepare(referencias[0])
+    else:
+        preparadas = [prepare(r) for r in referencias]
+        fs_bruto = F.feature_matrix(student)
+        reference = min(preparadas,
+                        key=lambda p: dtw_align(fs_bruto, F.feature_matrix(p))[0])
 
     # Si la grabacion es bastante mas larga que la tecnica, primero se localiza
     # el tramo donde el alumno la hace. Sin esto, 33 s de grabacion contra un
