@@ -1,0 +1,13 @@
+# Entorno
+.venv/
+__pycache__/
+*.py[cod]
+
+# Datos generados
+Sesiones/
+*.npy
+*.npz
+
+# Sistema
+.DS_Store
+Thumbs.db
