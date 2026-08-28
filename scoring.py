@@ -129,11 +129,49 @@ def _time_scaled(seq, factor):
     return resample(s, RATE_HZ)
 
 
-def _noisy(seq, sigma, seed):
+def variacion_suave(seq, sigma, seed, ventana_s=0.35):
+    """
+    Perturbacion que imita como varia de verdad una ejecucion repetida.
+
+    Es ruido SUAVIZADO en el tiempo, no ruido blanco por fotograma. La
+    diferencia importa mucho: el ruido blanco mete un temblor artificial que
+    dispara la velocidad angular y la aceleracion, y hundia potencia a 30 y
+    presentacion a 47 en una ejecucion que por lo demas era correcta. Dos
+    ejecuciones correctas del mismo practicante se diferencian en amplitud y
+    en ritmo, que es lo lento, no en temblor de un fotograma al siguiente.
+    """
     rng = np.random.default_rng(seed)
     s = seq.copy()
-    s.world = s.world + rng.normal(0.0, sigma, s.world.shape)
+
+    dt = float(np.median(np.diff(s.t))) if len(s) > 1 else 1.0 / RATE_HZ
+    ancho = max(3, int(ventana_s / max(dt, 1e-6)) | 1)
+    nucleo = np.ones(ancho) / ancho
+
+    bruto = rng.normal(0.0, sigma, s.world.shape)
+    suave = np.empty_like(bruto)
+    for k in range(bruto.shape[1]):
+        for c in range(3):
+            suave[:, k, c] = np.convolve(bruto[:, k, c], nucleo, mode="same")
+    # el suavizado reduce la amplitud; se reescala para conservar sigma
+    suave *= np.sqrt(ancho)
+
+    s.world = s.world + suave
     return s
+
+
+def _warp_time(seq, intensidad, seed):
+    """Estira y encoge el ritmo de forma no lineal, como una ejecucion real."""
+    rng = np.random.default_rng(seed)
+    s = seq.copy()
+    n = len(s)
+    if n < 4:
+        return s
+    fase = rng.uniform(0, 2 * np.pi)
+    u = np.linspace(0.0, 1.0, n)
+    u = u + intensidad * np.sin(2 * np.pi * u + fase) / (2 * np.pi)
+    u = np.maximum.accumulate(u - u[0])
+    s.t = s.t[0] + u / max(u[-1], 1e-9) * max(s.duration, 1e-6)
+    return resample(s, RATE_HZ)
 
 
 def estimate_tolerance(reference_seq, seed=0):
@@ -151,10 +189,17 @@ def estimate_tolerance(reference_seq, seed=0):
 
     variants = [
         _time_scaled(ref, 1.2), _time_scaled(ref, 0.8),
-        _noisy(ref, 0.012, seed), _noisy(ref, 0.020, seed + 1),
+        _warp_time(ref, 0.25, seed), _warp_time(ref, -0.25, seed + 1),
+        variacion_suave(ref, 0.012, seed),
     ]
     ds = [dtw_align(F.feature_matrix(v), base)[0] for v in variants]
-    return max(float(np.mean(ds)), 1e-3)
+
+    # El maximo, no la media. La tolerancia es "la mayor desviacion que sigue
+    # siendo la misma ejecucion correcta", y las variantes son muy dispares:
+    # cambiar el ritmo se desvia poquisimo y cambiar la postura bastante mas.
+    # Promediandolas, las temporales hundian la tolerancia y una ejecucion
+    # correcta se quedaba en un 6.2 sobre 10.
+    return max(float(np.max(ds)), 1e-3)
 
 
 def _score_from_distance(d, tolerance):
@@ -332,7 +377,15 @@ def score_technique(student_seq, reference_seq, weights=None, tolerance=None):
 
     metricas = F.technique_metrics(student)
     metricas_ref = F.technique_metrics(reference)
-    errores += _errores_de_metricas(metricas, metricas_ref)
+
+    if espejo:
+        pass  # ya se ha dicho lo importante: la hizo con el lado cambiado
+    elif scores["precision"] < 25.0:
+        # Si el movimiento no es esta tecnica, detallar la postura o la altura
+        # solo despista: lo unico que hay que decir es que no es esta tecnica.
+        errores.insert(0, "El movimiento no se corresponde con esta tecnica.")
+    else:
+        errores += _errores_de_metricas(metricas, metricas_ref)
 
     return {
         "nota_10": round(nota / 10.0, 1),

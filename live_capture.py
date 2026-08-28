@@ -1,250 +1,477 @@
 #!/usr/bin/env python3
 """
 live_capture.py
-Graba en vivo desde la webcam, analiza la pose en tiempo real con MediaPipe
-y al finalizar la grabacion (tecla 'q' o cerrando la ventana) muestra la
-nota final (1-100) comparando contra un patron de referencia.
+Graba al alumno, evalua la tecnica y muestra el resultado.
 
-Requiere pantalla y camara conectadas (no funciona en un servidor sin
-entorno grafico). Instalar dependencias:
-    pip install -r requirements.txt
+    python live_capture.py --alumno "Rafa"
+    python live_capture.py --alumno "Rafa" --tecnica "bakat palmok"
+    python live_capture.py --camera "rtsp://usuario:clave@192.168.1.50:554/stream1"
 
-Uso tipico (usando el patron ya cacheado de Chon-Ji):
-    python live_capture.py --reference "Videos/tul/Chon-Ji/reference_pose.npy" --alumno "Rafa" --tecnica "Chon-Ji"
+Si no se indica --tecnica, se elige en pantalla de una lista que sale sola de
+la carpeta Videos/.
 
-Si todavia no existe el .npy, se genera automaticamente desde el video:
-    python live_capture.py --reference-video "Videos/tul/Chon-Ji/Chon-Ji.mp4" --reference "Videos/tul/Chon-Ji/reference_pose.npy" --alumno "Rafa" --tecnica "Chon-Ji"
-
-Convencion de nombres: cada carpeta de tul/tecnica guarda su patron cacheado
-siempre como "reference_pose.npy", para que sea facil de ubicar sin tener
-que recordar el nombre exacto en cada carpeta.
-
-Controles durante la grabacion:
-    q          -> finalizar y calificar
-    cerrar la X de la ventana -> tambien finaliza y califica
+Controles:
+    durante la grabacion   q o cerrar la ventana -> terminar y calificar
+    en el resultado        flechas / + -  -> ajustar la nota (sabum-nim)
+                           ENTER          -> confirmar y guardar
+                           ESC            -> guardar la nota automatica tal cual
 """
 
 import argparse
-import json
-import os
+import sys
 import time
-from datetime import datetime
 
 import cv2
 import numpy as np
-import mediapipe as mp
 
-from pose_utils import KEYPOINT_NAMES, _MP_INDEX, extract_pose_sequence
-from scoring import score_technique, feedback_from_scores
+import catalog
+import features as F
+import session
+from pose_utils import (IDX, KEYPOINT_NAMES, N_KEYPOINTS, PoseSequence,
+                        _landmarks_to_arrays, interpolate_gaps)
+from scoring import feedback_from_scores, score_technique
 
-WINDOW_NAME = "Entrenamiento Taekwondo IA - presiona 'q' para finalizar"
+VENTANA = "Taekwondo IA"
+
+# Colores BGR
+FONDO = (26, 26, 28)
+BLANCO = (240, 240, 240)
+GRIS = (150, 150, 150)
+AMBAR = (0, 190, 255)
+VERDE = (110, 210, 130)
+ROJO = (70, 70, 235)
 
 
-def load_reference(reference_path=None, reference_video=None):
+def _color_nota(nota_10):
+    if nota_10 >= 7.5:
+        return VERDE
+    if nota_10 >= 5.0:
+        return AMBAR
+    return ROJO
+
+
+# --------------------------------------------------------------------------
+# Captura
+# --------------------------------------------------------------------------
+
+def abrir_fuente(camera):
     """
-    Carga la secuencia de pose de referencia. Si existe el .npy cacheado lo
-    usa directamente (rapido); si no, la genera a partir del video y la
-    guarda para la proxima vez.
+    Abre una webcam (indice) o una camara IP del dojang (URL rtsp://).
+
+    En camaras IP se reduce el buffer: si no, OpenCV va sirviendo frames
+    atrasados y la grabacion queda desincronizada del alumno.
     """
-    if reference_path and os.path.exists(reference_path):
-        return np.load(reference_path)
-    if reference_video:
-        seq = extract_pose_sequence(reference_video)
-        if reference_path:
-            os.makedirs(os.path.dirname(reference_path) or ".", exist_ok=True)
-            np.save(reference_path, seq)
-        return seq
-    raise SystemExit(
-        "Falta el patron de referencia: usa --reference archivo.npy "
-        "o --reference-video video_patron.mp4"
-    )
+    cap = cv2.VideoCapture(camera)
+    if isinstance(camera, str) and camera.lower().startswith("rtsp"):
+        try:
+            cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        except cv2.error:
+            pass
+    if not cap.isOpened():
+        raise SystemExit("No se pudo abrir la camara/fuente: %s" % camera)
+    return cap
 
 
-def capture_live(camera_index=0, show_window=True, countdown=3, max_seconds=None):
+def capturar(camera=0, mostrar=True, cuenta_atras=3, max_segundos=120,
+             dibujar_manos=False, altura_guardada=360):
     """
-    Abre la camara (o un video, para pruebas), muestra una cuenta regresiva,
-    graba hasta que el usuario presione 'q'/cierre la ventana o se acabe el
-    video, y devuelve la secuencia de keypoints (n_frames, n_keypoints, 2).
+    Graba y extrae la pose. Devuelve (PoseSequence, frames guardados).
+
+    El detalle de dedos (MediaPipe Hands) esta APAGADO por defecto: corria en
+    cada frame solo para dibujar y practicamente reducia a la mitad los fps, que
+    es justo lo que contamina las medidas de ritmo y potencia. Se puede activar
+    con --manos para revisar, pero no durante una evaluacion.
     """
+    import mediapipe as mp
     mp_pose = mp.solutions.pose
     mp_hands = mp.solutions.hands
     mp_drawing = mp.solutions.drawing_utils
     mp_styles = mp.solutions.drawing_styles
 
-    cap = cv2.VideoCapture(camera_index)
-    if not cap.isOpened():
-        raise SystemExit(f"No se pudo abrir la camara/fuente: {camera_index}")
+    cap = abrir_fuente(camera)
+    worlds, xys, ts, viss, frames = [], [], [], [], []
 
-    frames_kp = []
-    recording_started = countdown <= 0
-    start = time.time()
+    grabando = cuenta_atras <= 0
+    inicio = time.time()
+    t0 = None
 
-    with mp_pose.Pose(static_image_mode=False, model_complexity=1) as pose, \
-         mp_hands.Hands(static_image_mode=False, max_num_hands=2,
-                         model_complexity=1, min_detection_confidence=0.5,
-                         min_tracking_confidence=0.5) as hands:
-        while True:
-            ok, frame = cap.read()
-            if not ok:
-                break
+    hands_ctx = (mp_hands.Hands(static_image_mode=False, max_num_hands=2,
+                                model_complexity=0, min_detection_confidence=0.5,
+                                min_tracking_confidence=0.5)
+                 if (dibujar_manos and mostrar) else None)
 
-            elapsed = time.time() - start
-
-            if not recording_started:
-                remaining = countdown - elapsed
-                if remaining <= 0:
-                    recording_started = True
-                    start = time.time()
-                else:
-                    if show_window:
-                        cv2.putText(frame, f"Preparate: {int(remaining) + 1}", (30, 60),
-                                    cv2.FONT_HERSHEY_SIMPLEX, 1.4, (0, 215, 255), 3)
-                        cv2.imshow(WINDOW_NAME, frame)
-                        if cv2.waitKey(1) & 0xFF == ord('q'):
-                            break
-                    continue
-
-            rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-            rgb.flags.writeable = False
-            result = pose.process(rgb)
-            hands_result = hands.process(rgb) if show_window else None
-            rgb.flags.writeable = True
-
-            if result.pose_landmarks:
-                lm = result.pose_landmarks.landmark
-                frame_kp = [(lm[_MP_INDEX[name]].x, lm[_MP_INDEX[name]].y) for name in KEYPOINT_NAMES]
-                frames_kp.append(frame_kp)
-                if show_window:
-                    mp_drawing.draw_landmarks(
-                        frame, result.pose_landmarks, mp_pose.POSE_CONNECTIONS,
-                        landmark_drawing_spec=mp_styles.get_default_pose_landmarks_style(),
-                    )
-                    # Marcador de puno: circulo fijo en cada muneca. El modelo
-                    # de mano (abajo) solo detecta dedos con la mano abierta y
-                    # desaparece con el puno cerrado, asi que este circulo
-                    # sirve de referencia estable para la mano en todo momento.
-                    h, w = frame.shape[:2]
-                    for name in ("left_wrist", "right_wrist"):
-                        wx, wy = lm[_MP_INDEX[name]].x, lm[_MP_INDEX[name]].y
-                        cv2.circle(frame, (int(wx * w), int(wy * h)), 14, (0, 165, 255), 2)
-
-            if show_window and hands_result and hands_result.multi_hand_landmarks:
-                # Detalle de dedos: solo aparece cuando la mano esta abierta
-                # (el modelo de mano no detecta bien punos cerrados).
-                for hand_landmarks in hands_result.multi_hand_landmarks:
-                    mp_drawing.draw_landmarks(
-                        frame, hand_landmarks, mp_hands.HAND_CONNECTIONS,
-                        mp_styles.get_default_hand_landmarks_style(),
-                        mp_styles.get_default_hand_connections_style(),
-                    )
-
-            if show_window:
-                cv2.putText(frame, "REC  (presiona 'q' para finalizar)", (10, 30),
-                            cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 2)
-                cv2.imshow(WINDOW_NAME, frame)
-
-                key = cv2.waitKey(1) & 0xFF
-                if key == ord('q'):
-                    break
-                if cv2.getWindowProperty(WINDOW_NAME, cv2.WND_PROP_VISIBLE) < 1:
+    try:
+        with mp_pose.Pose(static_image_mode=False, model_complexity=1) as pose:
+            while True:
+                ok, frame = cap.read()
+                if not ok:
                     break
 
-            if max_seconds and (time.time() - start) > max_seconds:
-                break
+                ahora = time.time()
 
+                if not grabando:
+                    restante = cuenta_atras - (ahora - inicio)
+                    if restante <= 0:
+                        grabando = True
+                        t0 = time.time()
+                    else:
+                        if mostrar:
+                            _pinta_cuenta_atras(frame, restante)
+                            cv2.imshow(VENTANA, frame)
+                            if cv2.waitKey(1) & 0xFF == ord("q"):
+                                break
+                        continue
+
+                if t0 is None:  # primer frame grabado (tambien si no hay cuenta atras)
+                    t0 = ahora
+
+                rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                rgb.flags.writeable = False
+                resultado = pose.process(rgb)
+
+                w, x, v = _landmarks_to_arrays(resultado)
+                worlds.append(w)
+                xys.append(x)
+                viss.append(v)
+                ts.append(ahora - t0)
+
+                escala = altura_guardada / frame.shape[0]
+                frames.append(cv2.resize(frame, None, fx=escala, fy=escala))
+
+                if mostrar:
+                    if resultado.pose_landmarks:
+                        mp_drawing.draw_landmarks(
+                            frame, resultado.pose_landmarks, mp_pose.POSE_CONNECTIONS,
+                            landmark_drawing_spec=mp_styles.get_default_pose_landmarks_style())
+                        _pinta_punos(frame, resultado.pose_landmarks.landmark)
+                    if hands_ctx:
+                        _pinta_manos(frame, hands_ctx.process(rgb), mp_hands,
+                                     mp_drawing, mp_styles)
+
+                    cv2.putText(frame, "REC  %.1fs   ('q' para terminar)" % (ahora - t0),
+                                (12, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.7, ROJO, 2)
+                    cv2.imshow(VENTANA, frame)
+
+                    if cv2.waitKey(1) & 0xFF == ord("q"):
+                        break
+                    if cv2.getWindowProperty(VENTANA, cv2.WND_PROP_VISIBLE) < 1:
+                        break
+
+                # Tope de duracion: imprescindible sin ventana, porque entonces
+                # no hay ninguna tecla con la que parar.
+                if max_segundos and (ahora - t0) > max_segundos:
+                    break
+    finally:
+        cap.release()
+        if hands_ctx:
+            hands_ctx.close()
+        if mostrar:
+            cv2.destroyAllWindows()
+
+    if not ts:
+        return None, []
+
+    seq = PoseSequence(np.array(worlds), np.array(xys), np.array(ts),
+                       np.array(viss), camera_id=str(camera), source="camara")
+    return interpolate_gaps(seq), frames
+
+
+def _pinta_cuenta_atras(frame, restante):
+    texto = str(int(restante) + 1)
+    (tw, th), _ = cv2.getTextSize(texto, cv2.FONT_HERSHEY_SIMPLEX, 4.0, 8)
+    h, w = frame.shape[:2]
+    cv2.putText(frame, texto, ((w - tw) // 2, (h + th) // 2),
+                cv2.FONT_HERSHEY_SIMPLEX, 4.0, AMBAR, 8)
+    cv2.putText(frame, "Preparate", (12, 40), cv2.FONT_HERSHEY_SIMPLEX, 0.9, AMBAR, 2)
+
+
+def _pinta_punos(frame, lm):
+    """
+    Circulo fijo en cada muneca. El modelo de manos solo detecta los dedos con
+    la mano abierta y desaparece con el puno cerrado, asi que este marcador es
+    la referencia estable de la mano durante toda la tecnica.
+    """
+    from pose_utils import _MP_INDEX
+    h, w = frame.shape[:2]
+    for nombre in ("left_wrist", "right_wrist"):
+        p = lm[_MP_INDEX[nombre]]
+        cv2.circle(frame, (int(p.x * w), int(p.y * h)), 14, (0, 165, 255), 2)
+
+
+def _pinta_manos(frame, resultado, mp_hands, mp_drawing, mp_styles):
+    if not resultado or not resultado.multi_hand_landmarks:
+        return
+    for mano in resultado.multi_hand_landmarks:
+        mp_drawing.draw_landmarks(
+            frame, mano, mp_hands.HAND_CONNECTIONS,
+            mp_styles.get_default_hand_landmarks_style(),
+            mp_styles.get_default_hand_connections_style())
+
+
+# --------------------------------------------------------------------------
+# Menu de seleccion
+# --------------------------------------------------------------------------
+
+def menu_tecnica(tecnicas, camera=0):
+    """Menu en pantalla para que el alumno elija sin tocar el teclado del PC."""
+    disponibles = [t for t in tecnicas if t.lista_para_evaluar]
+    if not disponibles:
+        raise SystemExit("No hay ninguna tecnica con patron. Ejecuta: "
+                         "python rebuild_references.py")
+    if len(disponibles) == 1:
+        return disponibles[0]
+
+    seleccion = 0
+    while True:
+        lienzo = np.full((520, 900, 3), FONDO, dtype=np.uint8)
+        cv2.putText(lienzo, "Elige que vas a hacer", (40, 60),
+                    cv2.FONT_HERSHEY_SIMPLEX, 1.0, BLANCO, 2)
+        cv2.putText(lienzo, "flechas para moverte  |  ENTER para empezar  |  ESC para salir",
+                    (40, 92), cv2.FONT_HERSHEY_SIMPLEX, 0.5, GRIS, 1)
+
+        y = 150
+        for i, t in enumerate(disponibles[:10]):
+            activa = (i == seleccion)
+            if activa:
+                cv2.rectangle(lienzo, (30, y - 26), (870, y + 12), (45, 45, 50), -1)
+            cv2.putText(lienzo, ("> " if activa else "  ") + t.nombre, (44, y),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.62,
+                        AMBAR if activa else BLANCO, 2 if activa else 1)
+            y += 44
+
+        cv2.imshow(VENTANA, lienzo)
+        tecla = cv2.waitKey(0) & 0xFF
+        if tecla in (13, 10):
+            cv2.destroyAllWindows()
+            return disponibles[seleccion]
+        if tecla == 27:
+            cv2.destroyAllWindows()
+            raise SystemExit("Cancelado.")
+        if tecla in (82, ord("w")):
+            seleccion = (seleccion - 1) % min(len(disponibles), 10)
+        if tecla in (84, ord("s")):
+            seleccion = (seleccion + 1) % min(len(disponibles), 10)
+
+
+# --------------------------------------------------------------------------
+# Pantalla de resultado
+# --------------------------------------------------------------------------
+
+def _pinta_esqueleto(img, xy, color):
+    huesos = [("left_shoulder", "right_shoulder"), ("left_shoulder", "left_elbow"),
+              ("left_elbow", "left_wrist"), ("right_shoulder", "right_elbow"),
+              ("right_elbow", "right_wrist"), ("left_hip", "right_hip"),
+              ("left_shoulder", "left_hip"), ("right_shoulder", "right_hip"),
+              ("left_hip", "left_knee"), ("left_knee", "left_ankle"),
+              ("right_hip", "right_knee"), ("right_knee", "right_ankle")]
+    h, w = img.shape[:2]
+
+    def punto(nombre):
+        x, y = xy[IDX[nombre]]
+        if np.isnan(x):
+            return None
+        return int(x * w), int(y * h)
+
+    for a, b in huesos:
+        pa, pb = punto(a), punto(b)
+        if pa and pb:
+            cv2.line(img, pa, pb, color, 2)
+    for nombre in KEYPOINT_NAMES:
+        p = punto(nombre)
+        if p:
+            cv2.circle(img, p, 3, color, -1)
+
+
+def _recuadro_pose(frame, xy, titulo, color, ancho=380, alto=290):
+    panel = np.full((alto, ancho, 3), (18, 18, 20), dtype=np.uint8)
+    if frame is not None:
+        escala = min(ancho / frame.shape[1], (alto - 30) / frame.shape[0])
+        img = cv2.resize(frame, None, fx=escala, fy=escala)
+        if xy is not None:
+            _pinta_esqueleto(img, xy, color)
+        y0 = 30 + (alto - 30 - img.shape[0]) // 2
+        x0 = (ancho - img.shape[1]) // 2
+        panel[y0:y0 + img.shape[0], x0:x0 + img.shape[1]] = img
+    cv2.putText(panel, titulo, (10, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.55, color, 1)
+    return panel
+
+
+def _frame_referencia(tecnica, indice):
+    cap = cv2.VideoCapture(tecnica.video)
+    cap.set(cv2.CAP_PROP_POS_FRAMES, indice)
+    ok, frame = cap.read()
     cap.release()
-    if show_window:
-        cv2.destroyAllWindows()
-
-    return np.array(frames_kp)
+    return frame if ok else None
 
 
-def show_result_window(alumno, tecnica, result, feedback):
-    """Ventana final con la nota y el desglose; se cierra con cualquier tecla."""
-    canvas = np.zeros((480, 720, 3), dtype=np.uint8)
-    canvas[:] = (30, 30, 30)
+def pantalla_resultado(alumno, tecnica, resultado, frames_alumno, seq_alumno,
+                       seq_ref, nota_maestro=None):
+    """Lienzo con la nota, el desglose, las medidas y la comparacion visual."""
+    lienzo = np.full((760, 1180, 3), FONDO, dtype=np.uint8)
 
-    y = 60
-    cv2.putText(canvas, f"{alumno} - {tecnica}", (30, y), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (255, 255, 255), 2)
-    y += 60
-    cv2.putText(canvas, f"NOTA FINAL: {result['nota_final']} / 100", (30, y),
-                cv2.FONT_HERSHEY_SIMPLEX, 1.1, (0, 215, 255), 3)
-    y += 50
-    for criterio, valor in result["desglose"].items():
-        cv2.putText(canvas, f"{criterio:14s}: {valor:5.1f}/100", (30, y),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.7, (200, 200, 200), 2)
-        y += 35
-    y += 15
-    for c in feedback:
-        cv2.putText(canvas, f"- {c}", (30, y), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (150, 220, 150), 1)
-        y += 28
+    cv2.putText(lienzo, "%s  -  %s" % (alumno, tecnica.nombre), (36, 46),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.8, BLANCO, 2)
 
-    cv2.putText(canvas, "Presiona cualquier tecla para cerrar", (30, 450),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.5, (150, 150, 150), 1)
+    nota = resultado["nota_10"] if nota_maestro is None else nota_maestro
+    color = _color_nota(nota)
+    cv2.putText(lienzo, "%.1f" % nota, (36, 150), cv2.FONT_HERSHEY_SIMPLEX, 3.2, color, 6)
+    cv2.putText(lienzo, "/ 10", (215, 150), cv2.FONT_HERSHEY_SIMPLEX, 1.0, GRIS, 2)
+    if nota_maestro is not None:
+        cv2.putText(lienzo, "nota del sabum-nim  (automatica: %.1f)" % resultado["nota_10"],
+                    (36, 182), cv2.FONT_HERSHEY_SIMPLEX, 0.5, AMBAR, 1)
 
-    cv2.imshow(WINDOW_NAME, canvas)
-    cv2.waitKey(0)
-    cv2.destroyAllWindows()
+    # Desglose con barras
+    y = 240
+    for criterio, valor in resultado["desglose"].items():
+        cv2.putText(lienzo, criterio, (36, y), cv2.FONT_HERSHEY_SIMPLEX, 0.5, GRIS, 1)
+        cv2.rectangle(lienzo, (170, y - 12), (170 + 200, y + 2), (45, 45, 50), -1)
+        cv2.rectangle(lienzo, (170, y - 12), (170 + int(2 * valor), y + 2),
+                      _color_nota(valor / 10.0), -1)
+        cv2.putText(lienzo, "%.0f" % valor, (382, y), cv2.FONT_HERSHEY_SIMPLEX, 0.5, BLANCO, 1)
+        y += 30
+
+    # Medidas comparadas
+    m, r = resultado["metricas"], resultado["metricas_referencia"]
+    y += 18
+    cv2.putText(lienzo, "MEDIDAS", (36, y), cv2.FONT_HERSHEY_SIMPLEX, 0.5, AMBAR, 1)
+    cv2.putText(lienzo, "alumno", (250, y), cv2.FONT_HERSHEY_SIMPLEX, 0.45, GRIS, 1)
+    cv2.putText(lienzo, "patron", (350, y), cv2.FONT_HERSHEY_SIMPLEX, 0.45, GRIS, 1)
+    y += 26
+    filas = [
+        ("brazo ejecutor", m["brazo_ejecutor"], r["brazo_ejecutor"]),
+        ("altura tecnica", m["altura_tecnica"].split()[0], r["altura_tecnica"].split()[0]),
+        ("apertura postura", "%.0f cm" % m["apertura_lateral_cm"],
+         "%.0f cm" % r["apertura_lateral_cm"]),
+        ("duracion", "%.1f s" % m["duracion_s"], "%.1f s" % r["duracion_s"]),
+    ]
+    for etiqueta, va, vb in filas:
+        igual = str(va) == str(vb)
+        cv2.putText(lienzo, etiqueta, (36, y), cv2.FONT_HERSHEY_SIMPLEX, 0.45, GRIS, 1)
+        cv2.putText(lienzo, str(va), (250, y), cv2.FONT_HERSHEY_SIMPLEX, 0.45,
+                    BLANCO if igual else AMBAR, 1)
+        cv2.putText(lienzo, str(vb), (350, y), cv2.FONT_HERSHEY_SIMPLEX, 0.45, GRIS, 1)
+        y += 26
+
+    # Errores y observaciones
+    y += 16
+    for error in resultado["errores"][:3]:
+        cv2.putText(lienzo, "! " + error[:78], (36, y),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.45, ROJO, 1)
+        y += 24
+    for linea in feedback_from_scores(resultado)[len(resultado["errores"]):][:3]:
+        cv2.putText(lienzo, "- " + linea[:78], (36, y),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.45, VERDE, 1)
+        y += 24
+
+    # Comparacion visual en la pose clave
+    try:
+        i_alumno = F.key_pose_index(seq_alumno)
+        i_ref = F.key_pose_index(seq_ref)
+        frame_alumno = frames_alumno[min(i_alumno, len(frames_alumno) - 1)] if frames_alumno else None
+        panel_a = _recuadro_pose(frame_alumno, seq_alumno.xy[i_alumno], "ALUMNO", AMBAR)
+        panel_b = _recuadro_pose(_frame_referencia(tecnica, i_ref),
+                                 seq_ref.xy[i_ref], "PATRON", VERDE)
+        lienzo[130:130 + panel_a.shape[0], 760:760 + panel_a.shape[1]] = panel_a
+        lienzo[440:440 + panel_b.shape[0], 760:760 + panel_b.shape[1]] = panel_b
+    except (IndexError, ValueError, cv2.error):
+        cv2.putText(lienzo, "(sin comparacion visual)", (780, 300),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.5, GRIS, 1)
+
+    cv2.putText(lienzo,
+                "SABUM-NIM:  flechas o + -  ajustar nota   |   ENTER confirmar   |   ESC dejar la automatica",
+                (36, 735), cv2.FONT_HERSHEY_SIMPLEX, 0.48, GRIS, 1)
+    return lienzo
 
 
-def save_session(alumno, tecnica, result, out_dir="Sesiones"):
-    """Guarda cada sesion como JSON para poder armar despues el historial del alumno."""
-    os.makedirs(out_dir, exist_ok=True)
-    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-    safe_name = "".join(c if c.isalnum() else "_" for c in f"{alumno}_{tecnica}_{ts}")
-    path = os.path.join(out_dir, safe_name + ".json")
-    with open(path, "w") as f:
-        json.dump({"alumno": alumno, "tecnica": tecnica, "fecha": ts, **result}, f, indent=2)
-    return path
+def revisar_con_sabum(alumno, tecnica, resultado, frames, seq_alumno, seq_ref):
+    """
+    Deja al maestro ajustar la nota antes de guardar. El sistema propone, el
+    sabum-nim decide: es lo que mantiene la autoridad donde debe estar y lo que
+    genera los datos para calibrar despues.
+    """
+    nota = None
+    while True:
+        lienzo = pantalla_resultado(alumno, tecnica, resultado, frames,
+                                    seq_alumno, seq_ref, nota)
+        cv2.imshow(VENTANA, lienzo)
+        tecla = cv2.waitKey(0) & 0xFF
 
+        if tecla == 27:
+            cv2.destroyAllWindows()
+            return None
+        if tecla in (13, 10):
+            cv2.destroyAllWindows()
+            return nota
+        if tecla in (82, ord("+"), ord("=")):
+            nota = min(10.0, round((resultado["nota_10"] if nota is None else nota) + 0.5, 1))
+        if tecla in (84, ord("-"), ord("_")):
+            nota = max(0.0, round((resultado["nota_10"] if nota is None else nota) - 0.5, 1))
+
+
+# --------------------------------------------------------------------------
 
 def main():
-    parser = argparse.ArgumentParser(description="Graba con la webcam y califica un tul en vivo.")
-    parser.add_argument("--reference", help="Archivo .npy con la pose de referencia (se crea si no existe)")
-    parser.add_argument("--reference-video", help="Video de referencia para generar el .npy si falta")
-    parser.add_argument("--alumno", default="Alumno")
-    parser.add_argument("--tecnica", default="Tul")
-    parser.add_argument("--camera", default=0, help="Indice de camara (0 = webcam por defecto)")
-    parser.add_argument("--countdown", type=int, default=3, help="Segundos de cuenta regresiva antes de grabar")
-    parser.add_argument("--no-window", action="store_true", help="Modo sin ventana (debug/pruebas)")
-    args = parser.parse_args()
+    ap = argparse.ArgumentParser(description="Graba al alumno y califica la tecnica.")
+    ap.add_argument("--alumno", default="Alumno")
+    ap.add_argument("--tecnica", help="Nombre (o parte) de la tecnica; si falta, se elige en pantalla")
+    ap.add_argument("--camera", default="0", help="Indice de webcam o URL rtsp:// del dojang")
+    ap.add_argument("--countdown", type=int, default=3)
+    ap.add_argument("--max-segundos", type=int, default=120)
+    ap.add_argument("--manos", action="store_true",
+                    help="Dibuja los dedos (baja los fps: no usar al evaluar)")
+    ap.add_argument("--no-window", action="store_true", help="Sin ventana (pruebas)")
+    args = ap.parse_args()
 
-    # Permite pasar un indice de camara (0, 1...) o la ruta a un video/archivo
     try:
         camera = int(args.camera)
     except ValueError:
         camera = args.camera
 
-    reference_seq = load_reference(args.reference, args.reference_video)
+    tecnicas = catalog.cargar_catalogo()
+    if args.tecnica:
+        tecnica = catalog.buscar(args.tecnica)
+    elif args.no_window:
+        raise SystemExit("Sin ventana hay que indicar --tecnica.")
+    else:
+        tecnica = menu_tecnica(tecnicas, camera)
 
-    print("Abriendo camara..." if not args.no_window else "Iniciando (modo sin ventana)...")
-    student_seq = capture_live(
-        camera_index=camera,
-        show_window=not args.no_window,
-        countdown=args.countdown,
-    )
+    print("Tecnica: %s" % tecnica.etiqueta)
+    seq_ref = tecnica.cargar_referencia()
 
-    if len(student_seq) < 10:
-        print("No se detecto suficiente movimiento corporal. Revisa iluminacion/encuadre e intenta de nuevo.")
-        return
+    print("Abriendo camara...")
+    seq_alumno, frames = capturar(
+        camera=camera, mostrar=not args.no_window, cuenta_atras=args.countdown,
+        max_segundos=args.max_segundos, dibujar_manos=args.manos)
 
-    result = score_technique(student_seq, reference_seq)
-    feedback = feedback_from_scores(result)
+    if seq_alumno is None or len(seq_alumno) < 10:
+        print("No se detecto suficiente movimiento. Revisa luz y encuadre.")
+        return 1
+    if seq_alumno.detection_rate < 0.5:
+        print("Aviso: solo se detecto al alumno en el %.0f%% de los frames."
+              % (seq_alumno.detection_rate * 100))
 
-    print(f"\n=== Resultado - {args.alumno} - {args.tecnica} ===")
-    print(f"Nota final: {result['nota_final']} / 100")
-    for criterio, valor in result["desglose"].items():
-        print(f"  - {criterio:14s}: {valor:5.1f}/100")
-    print("Observaciones:")
-    for c in feedback:
-        print(f"  - {c}")
+    resultado = score_technique(seq_alumno, seq_ref)
 
-    saved_path = save_session(args.alumno, args.tecnica, result)
-    print(f"\nSesion guardada en {saved_path}")
+    print("\n=== %s - %s ===" % (args.alumno, tecnica.nombre))
+    print("NOTA: %.1f / 10  (%.1f / 100)" % (resultado["nota_10"], resultado["nota_final"]))
+    for criterio, valor in resultado["desglose"].items():
+        print("  - %-14s %5.1f/100" % (criterio, valor))
+    for error in resultado["errores"]:
+        print("  ! %s" % error)
 
+    nota_maestro = None
     if not args.no_window:
-        show_result_window(args.alumno, args.tecnica, result, feedback)
+        nota_maestro = revisar_con_sabum(args.alumno, tecnica, resultado,
+                                         frames, seq_alumno, seq_ref)
+
+    ruta = session.guardar(args.alumno, tecnica.nombre, resultado,
+                           etiqueta=tecnica.etiqueta)
+    if nota_maestro is not None:
+        session.corregir(ruta, nota_maestro, sabum="sabum-nim")
+        print("Nota corregida por el sabum-nim: %.1f" % nota_maestro)
+    print("Sesion guardada en %s" % ruta)
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
