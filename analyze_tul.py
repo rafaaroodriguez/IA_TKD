@@ -85,19 +85,36 @@ def main():
     if not args.tecnica and not args.reference:
         raise SystemExit("Indica --tecnica NOMBRE o --reference ruta.npz")
 
+    # El nombre con el que se registra la sesion sale SIEMPRE del catalogo si
+    # la tecnica existe ahi, aunque se haya pasado --reference a mano. Si no,
+    # la misma tecnica queda guardada con dos nombres distintos segun el flag
+    # que se usara ("an palmok" o "Gunnun so an palmok kaunde yop makgi"), y el
+    # historial del alumno se parte en dos en el panel de clase.
     tecnica = None
-    if args.tecnica and not args.reference:
-        tecnica = catalog.buscar(args.tecnica)
+    if args.tecnica:
+        try:
+            tecnica = catalog.buscar(args.tecnica)
+        except LookupError:
+            tecnica = None  # etiqueta libre, no esta en el catalogo
+
+    if tecnica is not None:
+        nombre_tecnica, etiqueta = tecnica.nombre, tecnica.etiqueta
         if not tecnica.fiable:
             print("AVISO: el patron de %s solo tiene deteccion en el %.0f%% de "
                   "los fotogramas." % (tecnica.nombre, tecnica.calidad * 100))
-        # Se pasan TODAS las ejecuciones de referencia disponibles
-        referencias = tecnica.cargar_referencias()
-        etiqueta = tecnica.etiqueta
-        nombre_tecnica = tecnica.nombre
     else:
+        nombre_tecnica = etiqueta = args.tecnica or "Tecnica"
+
+    if args.reference:
         referencias = [cargar(args.reference)]
-        etiqueta = nombre_tecnica = args.tecnica or "Tecnica"
+    elif tecnica is not None:
+        # Todas las ejecuciones de referencia disponibles, no solo una
+        referencias = tecnica.cargar_referencias()
+    else:
+        raise SystemExit(
+            "'%s' no esta en el catalogo. Indica --reference ruta.npz o usa uno "
+            "de estos nombres:\n  %s"
+            % (args.tecnica, "\n  ".join(t.nombre for t in catalog.cargar_catalogo())))
 
     alumno_seq = cargar(args.student)
 
