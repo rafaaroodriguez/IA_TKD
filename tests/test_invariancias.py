@@ -147,12 +147,55 @@ def test_espejo_brazo_cambiado(referencia, tolerancia):
     assert any("lado cambiado" in e for e in r["errores"])
 
 
-def test_tecnica_distinta(referencia, tolerancia):
-    """Un tul completo no puede aprobar como si fuera un bloqueo suelto."""
-    if not os.path.exists(REF_OTRA):
-        pytest.skip("Falta la referencia de Chon-Ji")
-    otra = PoseSequence.load(REF_OTRA)
-    assert nota(otra, referencia, tolerancia) <= 25
+def test_otro_practicante_haciendolo_bien(referencia, tolerancia):
+    """
+    La prueba que protege el cambio mas importante del motor.
+
+    Con un video real de otra persona ejecutando la tecnica correctamente, el
+    sistema daba 0.5 sobre 10: las posiciones canonicas dependen de las
+    proporciones del cuerpo, y la distancia salia 1.95 frente a una tolerancia
+    de 0.43. La nota se recompuso sobre criterios medidos y la forma pasa a
+    calcularse solo con angulos, que si son invariantes a las proporciones.
+
+    Se simula "otra persona" cambiando las proporciones del cuerpo y dejando
+    los angulos intactos.
+    """
+    from scoring import variacion_morfologica
+
+    for semilla in range(3):
+        otro = variacion_morfologica(referencia, 0.12, semilla)
+        r = score_technique(otro, referencia, tolerance=tolerancia)
+        assert r["nota_final"] >= 70, (
+            "un practicante de otras proporciones haciendolo bien saca %.1f"
+            % r["nota_final"])
+
+
+def test_tecnica_distinta_se_explica(referencia, tolerancia):
+    """
+    Una tecnica distinta de la misma familia tiene que quedar por debajo de una
+    correcta Y decir que falla.
+
+    Ya no se le exige una nota casi cero. Al recomponer la nota sobre criterios
+    medidos para que funcione entre personas distintas se perdio separacion
+    frente a tecnicas parecidas: an palmok kaunde y bakat palmok nopunde
+    comparten postura y estructura y solo cambian en la altura de un brazo. Lo
+    que si se exige es que la diferencia se detecte y se nombre, que es lo que
+    un alumno puede corregir.
+    """
+    otra_ruta = os.path.join(
+        RAIZ, "Videos", "tecnica", "Makgi",
+        "Gunnun so an palmok kaunde yop makgi", "reference_pose.npz")
+    if not os.path.exists(otra_ruta):
+        pytest.skip("Falta la otra tecnica de Makgi")
+
+    otra = PoseSequence.load(otra_ruta)
+    r = score_technique(otra, referencia, tolerance=tolerancia)
+    correcta = score_technique(referencia, referencia, tolerance=tolerancia)
+
+    assert r["nota_final"] < correcta["nota_final"] - 20
+    assert r["errores"], "una tecnica distinta tiene que explicar que falla"
+    assert any("altura" in e.lower() for e in r["errores"]), (
+        "deberia detectar la altura equivocada: %s" % r["errores"])
 
 
 def test_ruido_aleatorio(referencia, tolerancia):

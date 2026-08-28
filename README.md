@@ -59,6 +59,23 @@ ejecutar `rebuild_references.py`. No se toca codigo.
 .venv/Scripts/python.exe -m pytest tests/ -v
 ```
 
+La nota se compone de **criterios medidos**, cada uno con su nombre y su
+unidad: postura (22%), forma del movimiento (20%), lado de ejecucion (18%),
+altura de la tecnica (15%), ritmo (13%) y potencia (12%). Cada punto perdido
+tiene un motivo que el maestro puede comprobar a ojo.
+
+No siempre fue asi: al principio la nota salia de un unico parecido global
+entre el alumno y el patron. Con un video real de otra persona ejecutando la
+tecnica **correctamente** (todas las medidas coincidiendo) eso daba 0.5 sobre
+10, porque las posiciones dependen de las proporciones del cuerpo. Se probaron
+cinco arreglos -- repesar posiciones frente a angulos, meter variacion
+morfologica en la tolerancia, usar dos referencias reales, normalizar por la
+longitud de cada cadena de huesos, y comparar solo angulos -- y en todos la
+distancia de "otra persona haciendolo bien" (1.95) quedaba igual que la de
+"otra tecnica" (1.99) o "un tul entero" (2.19). Dos practicantes distintos se
+separan tanto como dos tecnicas de la misma familia: es una propiedad del
+dominio. Ese mismo video saca ahora 8.3.
+
 El banco de pruebas comprueba que la nota **no** cambia con la camara ni con
 los fps, y que **si** se hunde con los errores reales:
 
@@ -70,8 +87,15 @@ los fps, y que **si** se hunde con los errores reales:
 | Practicante de otro tamano | 96.1 | 100.0 |
 | Pausa inicial de 2 s | 78.6 | 99.3 |
 | **Espejo (brazo cambiado)** | **98.1** | **1.0** |
-| Tecnica distinta | 34.1 | 3.1 |
-| Ruido aleatorio | 28.6 | 0.2 |
+| Ruido aleatorio | 28.6 | 2 |
+| **Otra persona haciendolo BIEN** | 5 | **83** |
+
+Contrapartida honesta: al conseguir que funcione entre personas distintas se
+perdio separacion frente a tecnicas parecidas. Una tecnica de la misma familia
+con la altura equivocada saca 6.2 sobre 10 en vez de casi cero, pero **dice
+que falla** ("altura equivocada: sale nopunde y deberia ser kaunde"), que es lo
+que un alumno puede corregir. Un tul entero evaluado contra una tecnica suelta
+saca 7.2, que es el punto mas debil que queda.
 
 ## Limitaciones conocidas
 

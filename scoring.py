@@ -19,12 +19,37 @@ import numpy as np
 import features as F
 from pose_utils import IDX, KEYPOINT_NAMES, resample
 
+# La nota se compone de criterios MEDIDOS, cada uno con su nombre y su unidad,
+# en vez de apoyarse en un parecido global.
+#
+# El motivo esta medido: la distancia DTW global no separa "otra persona
+# haciendolo bien" (1.946) de "otra tecnica" (1.991) ni de "un tul entero"
+# (2.188). Se probaron cuatro caminos para arreglarlo -- repesar posiciones
+# frente a angulos, meter variacion morfologica en la tolerancia, usar dos
+# referencias reales, y normalizar las posiciones por la longitud de cada
+# cadena de huesos -- y los cuatro dejan el ratio en ~4.3x tanto para la
+# ejecucion correcta como para la tecnica equivocada. Dos practicantes
+# distintos se separan tanto como dos tecnicas de la misma familia: es una
+# propiedad del dominio, no un fallo de normalizacion.
+#
+# Lo que si discrimina son las medidas concretas, y ademas cada punto perdido
+# queda explicado con algo que el maestro puede comprobar a ojo.
 DEFAULT_WEIGHTS = {
-    "precision": 0.40,
-    "ritmo": 0.20,
-    "equilibrio": 0.20,
-    "potencia": 0.15,
-    "presentacion": 0.05,
+    "postura": 0.22,
+    "forma": 0.20,
+    "lateralidad": 0.18,
+    "altura": 0.15,
+    "ritmo": 0.13,
+    "potencia": 0.12,
+}
+
+ETIQUETAS = {
+    "postura": "postura",
+    "forma": "forma del movimiento",
+    "lateralidad": "lado de ejecucion",
+    "altura": "altura de la tecnica",
+    "ritmo": "ritmo y tiempo",
+    "potencia": "potencia",
 }
 
 RATE_HZ = 30.0
@@ -343,7 +368,7 @@ def estimate_tolerance(reference_seq, seed=0):
     puede estimarlo de los datos reales sin tocar nada mas.
     """
     ref = prepare(reference_seq)
-    base = F.feature_matrix(ref)
+    base = forma_features(ref)
 
     variants = [
         _time_scaled(ref, 1.2), _time_scaled(ref, 0.8),
@@ -357,7 +382,7 @@ def estimate_tolerance(reference_seq, seed=0):
     # limite de tener una sola referencia, y no se arregla calibrando. Cuando
     # hay varias ejecuciones reales por tecnica, la tolerancia sale de ellas
     # (ver estimate_tolerance_multi) y el problema desaparece de raiz.
-    ds = [dtw_align(F.feature_matrix(v), base)[0] for v in variants]
+    ds = [dtw_align(forma_features(v), base)[0] for v in variants]
 
     # El maximo, no la media. La tolerancia es "la mayor desviacion que sigue
     # siendo la misma ejecucion correcta", y las variantes son muy dispares:
@@ -414,17 +439,34 @@ def estimate_tolerance_multi(referencias, seed=0):
     return medida
 
 
+def forma_features(seq):
+    """
+    Caracteristicas para comparar la FORMA del movimiento: solo angulos
+    articulares.
+
+    Las posiciones se quedan fuera a proposito. Dependen de las proporciones
+    del cuerpo, y por eso una ejecucion correcta de otra persona daba distancia
+    1.95 cuando la tolerancia era 0.43. Los angulos son invariantes al tamano y
+    a las proporciones por construccion: la misma ejecucion daba 0.138.
+
+    Las posiciones siguen usandose donde de verdad hacen falta, que es para
+    saber con que lado se ejecuta (detect_mirror): ahi el signo izquierda /
+    derecha es justo la informacion que importa.
+    """
+    return F.joint_angles(seq.world) / 180.0
+
+
 def _score_from_distance(d, tolerance):
     """
-    Mapea distancia DTW -> 0..100.
+    Mapea distancia de forma -> 0..100.
 
-    Curva anclada en dos puntos con sentido fisico: a una tolerancia de
-    distancia (lo que varia una ejecucion que sigue siendo correcta) da 85, y
-    a cuatro tolerancias da 15. Una exponencial simple no puede cumplir las dos
-    condiciones a la vez: cae demasiado despacio y acababa dando 41 a una
-    tecnica completamente distinta.
+    d50 = 3.4 tolerancias. Se calibro midiendo: una ejecucion correcta de otra
+    persona se queda en 3.0 tolerancias y el ruido aleatorio en 16, asi que
+    poner el 50 antes de 3 hundia a cualquiera que no fuese quien grabo el
+    patron. Es un criterio de poco peso justamente porque no separa bien entre
+    personas; el trabajo fino lo hacen los criterios medidos.
     """
-    d50 = 2.0 * max(tolerance, 1e-9)   # distancia a la que la nota es 50
+    d50 = 3.4 * max(tolerance, 1e-9)
     return float(np.clip(100.0 / (1.0 + (d / d50) ** 2.5), 0.0, 100.0))
 
 
@@ -504,29 +546,73 @@ def _presentacion_score(student, reference):
 # Puntuacion
 # --------------------------------------------------------------------------
 
-def _combinar(scores, weights, umbral_bajo=20.0, umbral_alto=70.0):
+def _nota_por_desviacion(desviacion, tolerancia):
     """
-    Combina los criterios, pero condicionando los secundarios a la precision.
-
-    Ritmo, equilibrio, potencia y presentacion son medidas RELATIVAS: comparan
-    velocidades y suavidades contra la referencia, y cualquier movimiento
-    competente las satisface. Sin este condicionamiento, una tecnica
-    completamente distinta sacaba potencia 97.9 y presentacion 100, y se iba a
-    una nota de 59. No tiene sentido puntuar "buen ritmo" en la tecnica
-    equivocada: si la precision dice que no es este movimiento, lo demas no
-    significa nada.
-
-    Con precision >= 70 no hay penalizacion, para no castigar una ejecucion
-    buena de verdad.
+    Desviacion medida -> 0..100. A una tolerancia de desviacion da 50, al
+    doble da 20. La tolerancia de cada criterio esta calibrada midiendo cuanto
+    varia entre ejecuciones que son correctas.
     """
-    precision = scores["precision"]
-    gate = np.clip((precision - umbral_bajo) / (umbral_alto - umbral_bajo), 0.0, 1.0)
+    return float(np.clip(100.0 / (1.0 + (desviacion / max(tolerancia, 1e-9)) ** 2.0),
+                         0.0, 100.0))
 
-    total = scores["precision"] * weights["precision"]
-    for k, w in weights.items():
-        if k != "precision":
-            total += scores[k] * w * gate
-    return float(total)
+
+def _criterios_medidos(m, ref, espejo):
+    """
+    Los criterios que se miden directamente, con su nombre y su tolerancia.
+
+    Devuelve (notas, medibles). Un criterio que no se puede medir con garantias
+    -- la postura cuando la profundidad no es fiable -- se marca como no medible
+    y su peso se reparte entre los demas, en vez de inventar una nota.
+    """
+    notas, medibles = {}, {}
+
+    fiable = min(m["fiabilidad_profundidad"],
+                 ref["fiabilidad_profundidad"]) >= MIN_FIABILIDAD
+
+    dev = abs(m["separacion_pies_hombros"] - ref["separacion_pies_hombros"])
+    notas["postura"] = _nota_por_desviacion(dev, TOL_POSTURA)
+    medibles["postura"] = fiable
+
+    dev = abs(m["altura_tecnica_ratio"] - ref["altura_tecnica_ratio"])
+    notas["altura"] = _nota_por_desviacion(dev, TOL_ALTURA)
+    medibles["altura"] = True
+
+    # Lateralidad: o esta bien o no. No tiene sentido darle medios puntos.
+    notas["lateralidad"] = 0.0 if espejo else 100.0
+    medibles["lateralidad"] = True
+
+    return notas, medibles
+
+
+# Criterios que NO se pueden acertar por casualidad. La altura y la lateralidad
+# si: sobre ruido aleatorio salian 91 y 100, y regalaban 4 puntos sobre 10 a
+# datos que ni siquiera son un cuerpo humano.
+PLAUSIBILIDAD = ("postura", "forma", "ritmo", "potencia")
+
+
+def _combinar(scores, weights, medibles=None, umbral_plausible=50.0):
+    """
+    Media ponderada, con dos salvedades.
+
+    Los criterios que no se han podido medir con garantias reparten su peso
+    entre los demas, en vez de inventarles una nota.
+
+    Y por debajo de un minimo de plausibilidad la nota se desploma: la altura y
+    la lateralidad pueden salir bien por azar (con ruido aleatorio daban 91 y
+    100), asi que si la postura, el ritmo y la potencia estan todos por los
+    suelos, lo que hay delante no es una tecnica y no puede puntuar.
+    """
+    medibles = medibles or {}
+    activos = {k: w for k, w in weights.items() if medibles.get(k, True)}
+    total_peso = sum(activos.values())
+    if total_peso <= 0:
+        return 0.0
+
+    nota = sum(scores[k] * w for k, w in activos.items()) / total_peso
+
+    plausible = np.mean([scores[k] for k in PLAUSIBILIDAD if k in scores])
+    factor = float(np.clip(plausible / umbral_plausible, 0.0, 1.0))
+    return float(nota * factor)
 
 
 def detect_mirror(student, fs, fr, distance, margen=0.85):
@@ -589,22 +675,25 @@ def score_technique(student_seq, reference_seq, weights=None, tolerance=None):
     if student.duration > 1.5 * reference.duration:
         student, segmento = localizar_ejecucion(student, reference)
 
-    fs = F.feature_matrix(student)
+    fs = F.feature_matrix(student)      # con posiciones: hace falta para el espejo
     fr = F.feature_matrix(reference)
-    distance, path = dtw_align(fs, fr)
+    distance, path = dtw_align(forma_features(student), forma_features(reference))
+
+    metricas = F.technique_metrics(student)
+    metricas_ref = F.technique_metrics(reference)
+    espejo, corr = detect_mirror(student, fs, fr, distance)
 
     scores = {
-        "precision": _score_from_distance(distance, tolerance),
+        "forma": _score_from_distance(distance, tolerance),
         "ritmo": _ritmo_score(path, student, reference),
-        "equilibrio": _equilibrio_score(student, reference),
         "potencia": _potencia_score(student, reference),
-        "presentacion": _presentacion_score(student, reference),
     }
+    medidos, medibles = _criterios_medidos(metricas, metricas_ref, espejo)
+    scores.update(medidos)
 
-    nota = _combinar(scores, weights)
+    nota = _combinar(scores, weights, medibles)
 
     errores = []
-    espejo, corr = detect_mirror(student, fs, fr, distance)
     if espejo:
         m_ref = F.technique_metrics(reference)
         errores.append(
@@ -634,7 +723,7 @@ def score_technique(student_seq, reference_seq, weights=None, tolerance=None):
 
     if espejo:
         pass  # ya se ha dicho lo importante: la hizo con el lado cambiado
-    elif scores["precision"] < 25.0:
+    elif scores["forma"] < 25.0:
         if concretos:
             errores.insert(0, "El movimiento no se corresponde con esta tecnica:")
         else:
@@ -720,20 +809,13 @@ def _errores_de_metricas(m, ref, tol_postura=TOL_POSTURA, tol_altura=TOL_ALTURA)
 
 def feedback_from_scores(result):
     """Observaciones legibles: primero los errores concretos, luego los criterios."""
-    labels = {
-        "precision": "precision tecnica",
-        "ritmo": "ritmo y tiempo",
-        "equilibrio": "equilibrio",
-        "potencia": "potencia",
-        "presentacion": "suavidad / presentacion",
-    }
-
     comentarios = list(result.get("errores", []))
 
-    ordenado = sorted(result["desglose"].items(), key=lambda kv: kv[1])
+    desglose = result["desglose"]
+    ordenado = sorted(desglose.items(), key=lambda kv: kv[1])
     for criterio, valor in ordenado[:2]:
-        comentarios.append("Reforzar %s (%.0f/100)." % (labels[criterio], valor))
+        comentarios.append("Reforzar %s (%.0f/100)." % (ETIQUETAS.get(criterio, criterio), valor))
     mejor, valor = ordenado[-1]
-    comentarios.append("Buen nivel en %s (%.0f/100)." % (labels[mejor], valor))
+    comentarios.append("Buen nivel en %s (%.0f/100)." % (ETIQUETAS.get(mejor, mejor), valor))
 
     return comentarios
