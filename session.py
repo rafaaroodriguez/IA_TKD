@@ -24,8 +24,17 @@ def _nombre_seguro(texto):
     return "".join(c if c.isalnum() else "_" for c in texto)
 
 
-def guardar(alumno, tecnica, resultado, out_dir=SESIONES_DIR, etiqueta=None):
-    """Guarda una sesion nueva y devuelve su ruta."""
+def guardar(alumno, tecnica, resultado, out_dir=SESIONES_DIR, etiqueta=None,
+            secuencia=None):
+    """
+    Guarda una sesion nueva y devuelve su ruta.
+
+    Si se pasa `secuencia`, se guarda tambien la captura de pose junto al JSON.
+    Ocupa poco (unos cientos de KB) y es la diferencia entre poder diagnosticar
+    por que una nota salio rara y tener que adivinarlo desde una captura de
+    pantalla. Las sesiones antiguas no la tenian y por eso no se pudieron
+    recalcular al cambiar el motor.
+    """
     os.makedirs(out_dir, exist_ok=True)
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
     registro = {
@@ -38,6 +47,11 @@ def guardar(alumno, tecnica, resultado, out_dir=SESIONES_DIR, etiqueta=None):
     registro.update(resultado)
 
     ruta = os.path.join(out_dir, _nombre_seguro("%s_%s_%s" % (alumno, tecnica, ts)) + ".json")
+    if secuencia is not None:
+        npz = ruta[:-5] + ".npz"
+        secuencia.save(npz)
+        registro["captura"] = os.path.basename(npz)
+
     with open(ruta, "w", encoding="utf-8") as f:
         json.dump(registro, f, indent=2, ensure_ascii=False)
     return ruta

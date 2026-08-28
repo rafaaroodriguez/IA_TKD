@@ -73,7 +73,7 @@ def abrir_fuente(camera):
 
 
 def capturar(camera=0, mostrar=True, cuenta_atras=3, max_segundos=120,
-             dibujar_manos=False, altura_guardada=360):
+             dibujar_manos=False, altura_guardada=360, parar_sola=False):
     """
     Graba y extrae la pose. Devuelve (PoseSequence, frames guardados).
 
@@ -148,8 +148,13 @@ def capturar(camera=0, mostrar=True, cuenta_atras=3, max_segundos=120,
                         _pinta_manos(frame, hands_ctx.process(rgb), mp_hands,
                                      mp_drawing, mp_styles)
 
-                    cv2.putText(frame, "REC  %.1fs   ('q' para terminar)" % (ahora - t0),
-                                (12, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.7, ROJO, 2)
+                    if parar_sola:
+                        restante = max_segundos - (ahora - t0)
+                        aviso = "REC  quedan %.0fs  (no toques el teclado)" % restante
+                    else:
+                        aviso = "REC  %.1fs   ('q' para terminar)" % (ahora - t0)
+                    cv2.putText(frame, aviso, (12, 30),
+                                cv2.FONT_HERSHEY_SIMPLEX, 0.7, ROJO, 2)
                     cv2.imshow(VENTANA, frame)
 
                     if cv2.waitKey(1) & 0xFF == ord("q"):
@@ -519,6 +524,10 @@ def main():
     ap.add_argument("--camera", default="0", help="Indice de webcam o URL rtsp:// del dojang")
     ap.add_argument("--countdown", type=int, default=3)
     ap.add_argument("--max-segundos", type=int, default=120)
+    ap.add_argument("--segundos", type=int,
+                    help="Graba exactamente N segundos y para sola. Evita tener "
+                         "que ir al teclado a pulsar 'q', que mete un primer "
+                         "plano de la cara al final de cada grabacion")
     ap.add_argument("--manos", action="store_true",
                     help="Dibuja los dedos (baja los fps: no usar al evaluar)")
     ap.add_argument("--no-window", action="store_true", help="Sin ventana (pruebas)")
@@ -550,7 +559,8 @@ def main():
     print("Abriendo camara...")
     seq_alumno, frames = capturar(
         camera=camera, mostrar=not args.no_window, cuenta_atras=args.countdown,
-        max_segundos=args.max_segundos, dibujar_manos=args.manos)
+        max_segundos=args.segundos or args.max_segundos,
+        dibujar_manos=args.manos, parar_sola=args.segundos is not None)
 
     # Antes de puntuar nada: comprobar que la camara ha visto al alumno.
     # Poner una nota bajisima cuando en realidad no se le ha visto es peor que
@@ -581,7 +591,7 @@ def main():
                                          frames, seq_alumno, seq_ref)
 
     ruta = session.guardar(args.alumno, tecnica.nombre, resultado,
-                           etiqueta=tecnica.etiqueta)
+                           etiqueta=tecnica.etiqueta, secuencia=seq_alumno)
     if nota_maestro is not None:
         session.corregir(ruta, nota_maestro, sabum="sabum-nim")
         print("Nota corregida por el sabum-nim: %.1f" % nota_maestro)
