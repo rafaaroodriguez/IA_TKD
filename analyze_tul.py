@@ -39,8 +39,8 @@ def imprimir(result, alumno="Alumno", tecnica="Tecnica"):
     m, r = result["metricas"], result["metricas_referencia"]
     print("\nMedidas en la pose clave        alumno      referencia")
     print("  - brazo ejecutor      : %10s  %10s" % (m["brazo_ejecutor"], r["brazo_ejecutor"]))
-    print("  - largo de postura    : %7.1f cm  %7.1f cm" % (m["postura_largo_cm"], r["postura_largo_cm"]))
-    print("  - ancho de postura    : %7.1f cm  %7.1f cm" % (m["postura_ancho_cm"], r["postura_ancho_cm"]))
+    print("  - separacion de pies  : %7.1f cm  %7.1f cm" % (m["separacion_pies_cm"], r["separacion_pies_cm"]))
+    print("  - apertura de postura : %7.1f cm  %7.1f cm" % (m["apertura_lateral_cm"], r["apertura_lateral_cm"]))
     print("  - altura de la tecnica: %10s  %10s" % (m["altura_tecnica"], r["altura_tecnica"]))
     print("  - duracion            : %8.2f s  %8.2f s" % (m["duracion_s"], r["duracion_s"]))
 

@@ -254,3 +254,29 @@ def test_altura_estable(referencia):
     alturas = {F.technique_metrics(variacion_suave(referencia, 0.012, s))["altura_tecnica"]
                for s in range(12)}
     assert alturas == {esperada}, "la altura cambia entre repeticiones: %s" % alturas
+
+
+def test_claves_de_metricas_estables(referencia, tolerancia):
+    """
+    Las claves de metricas que consumen las interfaces no pueden cambiar sin
+    que salte algo.
+
+    analyze_tul.py estuvo roto varios commits imprimiendo "postura_largo_cm" y
+    "postura_ancho_cm" despues de que esas metricas se renombraran, y no se vio
+    porque nadie ejecutaba esa ruta.
+    """
+    r = score_technique(referencia, referencia, tolerance=tolerancia)
+
+    esperadas = {
+        "brazo_ejecutor", "altura_tecnica", "altura_tecnica_ratio",
+        "apertura_lateral_cm", "apertura_lateral_hombros",
+        "separacion_pies_cm", "separacion_pies_hombros",
+        "postura_fondo_hombros", "duracion_s", "fiabilidad_profundidad",
+    }
+    for clave in esperadas:
+        assert clave in r["metricas"], "falta la metrica %s" % clave
+        assert clave in r["metricas_referencia"], "falta en la referencia: %s" % clave
+
+    for clave in ("nota_10", "nota_final", "desglose", "metricas",
+                  "metricas_referencia", "errores", "diagnostico"):
+        assert clave in r, "falta la clave de resultado %s" % clave
