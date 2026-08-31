@@ -12,6 +12,7 @@ conservaban el 40-50% del video, lo que destrozaba la linea de tiempo.
 """
 
 import argparse
+import json
 import os
 import sys
 import time
@@ -20,6 +21,7 @@ from pose_utils import extract_pose_sequence
 
 VIDEOS_DIR = "Videos"
 REFERENCE_NAME = "reference_pose.npz"
+RECORTE_NAME = "recorte.json"
 
 
 def find_videos(root=VIDEOS_DIR):
@@ -27,6 +29,24 @@ def find_videos(root=VIDEOS_DIR):
         for fn in sorted(filenames):
             if fn.lower().endswith((".mp4", ".mov", ".avi", ".mkv")):
                 yield os.path.join(dirpath, fn)
+
+
+def leer_recorte(carpeta):
+    """
+    Lee el tramo util guardado junto al video, si lo hay.
+
+    Los recortes se guardan en el repositorio a proposito. Los videos tutorial
+    traen caratula, explicaciones y la tecnica repetida a los dos lados, y hay
+    que quedarse con un trozo concreto; si ese trozo solo vive en la cabeza de
+    quien lo genero, al regenerar las referencias en otro ordenador salen
+    patrones peores sin que nadie se entere.
+    """
+    ruta = os.path.join(carpeta, RECORTE_NAME)
+    if not os.path.exists(ruta):
+        return None, None
+    with open(ruta, encoding="utf-8") as f:
+        d = json.load(f)
+    return d.get("desde"), d.get("hasta")
 
 
 def main():
@@ -63,15 +83,19 @@ def main():
             print("  = %-62s (ya existe, usa --force)" % nombre[:62])
             continue
 
+        desde, hasta = leer_recorte(carpeta)
+        if args.desde is not None or args.hasta is not None:
+            desde, hasta = args.desde, args.hasta   # la linea de comandos manda
+        recorte = ("  [%.1f-%.1f s]" % (desde or 0, hasta or 0)) if desde or hasta else ""
+
         t0 = time.time()
-        seq = extract_pose_sequence(video, desde=args.desde, hasta=args.hasta)
+        seq = extract_pose_sequence(video, desde=desde, hasta=hasta)
         seq.save(out)
         rate = seq.detection_rate
 
         marca = "OK" if rate >= 0.9 else ("!!" if rate < 0.6 else " *")
-        print("  %s %-62s %4d frames  %5.1fs  deteccion %5.1f%%  (%.0fs)"
-              % (marca, nombre[:62], len(seq), seq.duration, rate * 100,
-                 time.time() - t0))
+        print("  %s %-52s %4d frames  %5.1fs  deteccion %5.1f%%%s"
+              % (marca, nombre[:52], len(seq), seq.duration, rate * 100, recorte))
         if rate < 0.9:
             problemas.append((nombre, rate))
 

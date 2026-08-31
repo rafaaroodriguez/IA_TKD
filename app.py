@@ -42,10 +42,28 @@ ESCAPE = (27,)
 BORRAR = (8, 127)
 
 
-def _tecla():
-    """Lee una tecla admitiendo los codigos extendidos de Windows."""
-    k = cv2.waitKeyEx(0)
-    return k if k > 255 else (k & 0xFF)
+CERRADA = -999   # el usuario ha cerrado la ventana con la X
+
+
+def _tecla(intervalo_ms=30):
+    """
+    Espera una tecla SIN bloquear la ventana.
+
+    Con `waitKeyEx(0)` Windows deja de recibir mensajes de la ventana y la
+    marca como "No responde", aunque por dentro este perfectamente. Sondeando
+    cada pocos milisegundos la ventana sigue viva, y de paso se detecta que el
+    usuario la haya cerrado con la X, que con la espera bloqueante dejaba el
+    programa colgado.
+    """
+    while True:
+        k = cv2.waitKeyEx(intervalo_ms)
+        if k != -1:
+            return k if k > 255 else (k & 0xFF)
+        try:
+            if cv2.getWindowProperty(LC.VENTANA, cv2.WND_PROP_VISIBLE) < 1:
+                return CERRADA
+        except cv2.error:
+            return CERRADA
 
 
 def _lienzo(alto=560, ancho=940):
@@ -103,7 +121,7 @@ def elegir_de_lista(titulo, opciones, ayuda="", extra=None):
         k = _tecla()
         if k in ENTRAR:
             return seleccion
-        if k in ESCAPE:
+        if k in ESCAPE or k == CERRADA:
             return None
         if extra and k in (ord(extra[0]), ord(extra[0].upper())):
             return extra[0]
@@ -129,7 +147,7 @@ def escribir_nombre():
         cv2.imshow(LC.VENTANA, lienzo)
 
         k = _tecla()
-        if k in ESCAPE:
+        if k in ESCAPE or k == CERRADA:
             return None
         if k in ENTRAR:
             if texto.strip():

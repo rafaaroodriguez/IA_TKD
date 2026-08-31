@@ -219,6 +219,25 @@ def _pinta_manos(frame, resultado, mp_hands, mp_drawing, mp_styles):
 # Menu de seleccion
 # --------------------------------------------------------------------------
 
+def esperar_tecla(intervalo_ms=30):
+    """
+    Espera una tecla sin bloquear la ventana.
+
+    `waitKeyEx(0)` deja de bombear los mensajes de Windows y el sistema marca
+    la ventana como "No responde" aunque este funcionando. Sondeando se
+    mantiene viva y ademas se detecta que la cierren con la X.
+    """
+    while True:
+        k = cv2.waitKeyEx(intervalo_ms)
+        if k != -1:
+            return k if k > 255 else (k & 0xFF)
+        try:
+            if cv2.getWindowProperty(VENTANA, cv2.WND_PROP_VISIBLE) < 1:
+                return 27   # se trata como ESC
+        except cv2.error:
+            return 27
+
+
 def menu_tecnica(tecnicas, camera=0):
     """Menu en pantalla para que el alumno elija sin tocar el teclado del PC."""
     disponibles = [t for t in tecnicas if t.lista_para_evaluar]
@@ -253,8 +272,7 @@ def menu_tecnica(tecnicas, camera=0):
         # waitKeyEx y no waitKey & 0xFF: en Windows las flechas llegan como
         # codigos extendidos (2490368 / 2621440) y el enmascarado las pierde,
         # asi que solo respondian la w y la s.
-        tecla = cv2.waitKeyEx(0)
-        tecla = tecla if tecla > 255 else (tecla & 0xFF)
+        tecla = esperar_tecla()
         if tecla in (13, 10):
             cv2.destroyAllWindows()
             return disponibles[seleccion]
@@ -478,7 +496,7 @@ def pantalla_no_evaluable(alumno, tecnica, motivo):
                 cv2.FONT_HERSHEY_SIMPLEX, 0.48, GRIS, 1)
 
     cv2.imshow(VENTANA, lienzo)
-    cv2.waitKey(0)
+    esperar_tecla()
     cv2.destroyAllWindows()
 
 
@@ -507,8 +525,7 @@ def revisar_con_sabum(alumno, tecnica, resultado, frames, seq_alumno, seq_ref):
         lienzo = pantalla_resultado(alumno, tecnica, resultado, frames,
                                     seq_alumno, seq_ref, nota)
         cv2.imshow(VENTANA, lienzo)
-        tecla = cv2.waitKeyEx(0)
-        tecla = tecla if tecla > 255 else (tecla & 0xFF)
+        tecla = esperar_tecla()
 
         if tecla == 27:
             cv2.destroyAllWindows()

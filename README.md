@@ -6,9 +6,21 @@ propone una nota del 0 al 10 con el desglose y los errores concretos.
 **El sabum-nim tiene la ultima palabra**: puede ajustar la nota, y su
 correccion queda guardada.
 
-## Puesta en marcha
+## Instalacion en un ordenador nuevo
 
 Requiere **Python 3.12** (mediapipe no publica ruedas para 3.13+).
+
+Doble clic en **`instalar.bat`**: crea el entorno, instala las dependencias y
+genera los patrones. Un par de minutos.
+
+Ese ultimo paso no es opcional. Los `.npz` **no viajan en el repositorio**
+(estan en `.gitignore`), asi que al clonar hay videos pero no patrones y el
+catalogo sale vacio. Y los recortes de cada video estan guardados en su
+`recorte.json`, de modo que los patrones salen identicos a los del ordenador de
+origen: sin eso, la tecnica de An Palmok se regeneraria del video entero y
+volveria al 79% de deteccion con medidas absurdas.
+
+A mano seria:
 
 ```bash
 py -3.12 -m venv .venv
@@ -61,6 +73,8 @@ confirma, `ESC` deja la automatica.
 | `session.py` | Guarda sesiones y correcciones del sabum-nim |
 | `app.py` | Aplicacion: alumno, tecnica, grabar, nota. El punto de entrada |
 | `IA_TKD.bat` | Lanzador de escritorio, sin consola |
+| `instalar.bat` | Instalacion en un ordenador nuevo |
+| `Videos/<tec>/recorte.json` | Tramo util del video, para que el patron se regenere igual |
 | `live_capture.py` | Captura, pantalla de resultado y correccion |
 | `panel.py` | Panel de clase en HTML |
 | `rebuild_references.py` | Regenera los patrones de `Videos/` |
