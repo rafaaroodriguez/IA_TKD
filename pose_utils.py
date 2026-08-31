@@ -262,8 +262,8 @@ def extract_pose_sequence(video_path, camera_id="cam0", model_complexity=1,
     worlds, xys, ts, viss = [], [], [], []
     mp_pose = mp.solutions.pose
 
-    with silencio.sin_ruido_nativo(),             mp_pose.Pose(static_image_mode=False,
-                         model_complexity=model_complexity) as pose:
+    with silencio.sin_ruido_nativo(), mp_pose.Pose(
+            static_image_mode=False, model_complexity=model_complexity) as pose:
         frame_idx = 0
         while True:
             ok, frame = cap.read()

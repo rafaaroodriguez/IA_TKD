@@ -102,7 +102,8 @@ def capturar(camera=0, mostrar=True, cuenta_atras=3, max_segundos=120,
                  if (dibujar_manos and mostrar) else None)
 
     try:
-        with silencio.sin_ruido_nativo(),                 mp_pose.Pose(static_image_mode=False, model_complexity=1) as pose:
+        with silencio.sin_ruido_nativo(), mp_pose.Pose(
+                static_image_mode=False, model_complexity=1) as pose:
             while True:
                 ok, frame = cap.read()
                 if not ok:
@@ -249,16 +250,20 @@ def menu_tecnica(tecnicas, camera=0):
             y += 44
 
         cv2.imshow(VENTANA, lienzo)
-        tecla = cv2.waitKey(0) & 0xFF
+        # waitKeyEx y no waitKey & 0xFF: en Windows las flechas llegan como
+        # codigos extendidos (2490368 / 2621440) y el enmascarado las pierde,
+        # asi que solo respondian la w y la s.
+        tecla = cv2.waitKeyEx(0)
+        tecla = tecla if tecla > 255 else (tecla & 0xFF)
         if tecla in (13, 10):
             cv2.destroyAllWindows()
             return disponibles[seleccion]
         if tecla == 27:
             cv2.destroyAllWindows()
             raise SystemExit("Cancelado.")
-        if tecla in (82, ord("w")):
+        if tecla in (2490368, 82, ord("w"), ord("W")):
             seleccion = (seleccion - 1) % min(len(disponibles), 10)
-        if tecla in (84, ord("s")):
+        if tecla in (2621440, 84, ord("s"), ord("S")):
             seleccion = (seleccion + 1) % min(len(disponibles), 10)
 
 
@@ -502,7 +507,8 @@ def revisar_con_sabum(alumno, tecnica, resultado, frames, seq_alumno, seq_ref):
         lienzo = pantalla_resultado(alumno, tecnica, resultado, frames,
                                     seq_alumno, seq_ref, nota)
         cv2.imshow(VENTANA, lienzo)
-        tecla = cv2.waitKey(0) & 0xFF
+        tecla = cv2.waitKeyEx(0)
+        tecla = tecla if tecla > 255 else (tecla & 0xFF)
 
         if tecla == 27:
             cv2.destroyAllWindows()
@@ -510,9 +516,9 @@ def revisar_con_sabum(alumno, tecnica, resultado, frames, seq_alumno, seq_ref):
         if tecla in (13, 10):
             cv2.destroyAllWindows()
             return nota
-        if tecla in (82, ord("+"), ord("=")):
+        if tecla in (2490368, 82, ord("+"), ord("=")):
             nota = min(10.0, round((resultado["nota_10"] if nota is None else nota) + 0.5, 1))
-        if tecla in (84, ord("-"), ord("_")):
+        if tecla in (2621440, 84, ord("-"), ord("_")):
             nota = max(0.0, round((resultado["nota_10"] if nota is None else nota) - 0.5, 1))
 
 

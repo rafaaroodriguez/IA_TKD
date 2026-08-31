@@ -18,6 +18,20 @@ py -3.12 -m venv .venv
 
 ## Uso
 
+Doble clic en **`IA_TKD.bat`**. Eliges alumno, eliges tecnica, cuenta atras,
+graba, sale la nota y el sabum-nim la ajusta si quiere. Sin escribir comandos y
+sin ventana de terminal.
+
+Los alumnos salen de `Alumnos.txt` (uno por linea) y de las sesiones ya
+guardadas. Ese fichero se edita con el Bloc de notas y **ahi si valen tildes y
+enies**: la entrada de texto de OpenCV no las admite, pero elegir de la lista
+si, asi que un nombre escrito una vez ya se puede seleccionar siempre.
+
+Si algo falla arrancando asi, la traza queda en `error.log` (con `pythonw` no
+hay consola donde verla).
+
+Tambien se puede usar desde la linea de comandos:
+
 ```bash
 # Evaluar a un alumno (elige la tecnica en pantalla)
 .venv/Scripts/python.exe live_capture.py --alumno "Rafa"
@@ -45,6 +59,8 @@ confirma, `ESC` deja la automatica.
 | `scoring.py` | Comparacion DTW, tolerancia y nota |
 | `catalog.py` | Descubre las tecnicas recorriendo `Videos/` |
 | `session.py` | Guarda sesiones y correcciones del sabum-nim |
+| `app.py` | Aplicacion: alumno, tecnica, grabar, nota. El punto de entrada |
+| `IA_TKD.bat` | Lanzador de escritorio, sin consola |
 | `live_capture.py` | Captura, pantalla de resultado y correccion |
 | `panel.py` | Panel de clase en HTML |
 | `rebuild_references.py` | Regenera los patrones de `Videos/` |
