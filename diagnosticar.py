@@ -155,7 +155,12 @@ def main():
         print("       marca el patron. No es un problema de medida: es que la")
         print("       tecnica se esta haciendo solo con los brazos.")
 
-    lado, detalle = F.executing_arm(preparada)
+    # Sobre el TRAMO LOCALIZADO, no sobre la grabacion entera. Si se mira todo,
+    # el rato que el alumno esta de pie o colocandose pesa mas que la tecnica y
+    # sale otro brazo: la tabla de arriba decia "derecho" y esta linea
+    # "izquierdo" en el mismo informe, siendo la misma ejecucion.
+    tramo = preparada.slice(slice(i0, i1 + 1)) if i1 > i0 + 5 else preparada
+    lado, detalle = F.executing_arm(tramo)
     print("\n  brazo ejecutor: %s (confianza %.2f)" % (lado, detalle["confianza"]))
     if detalle["confianza"] < 0.25:
         print("      Confianza baja: los dos brazos se mueven parecido. Suele")
