@@ -21,8 +21,8 @@ import numpy as np
 import catalog
 import features as F
 from pose_utils import PoseSequence
-from scoring import (dtw_subsequence, estimate_tolerance, prepare,
-                     score_technique)
+from scoring import (dtw_subsequence, estimate_tolerance, localizar_ejecucion,
+                     prepare, score_technique)
 
 # Por debajo de esta altura en el encuadre MediaPipe empieza a fallar
 ALTURA_MINIMA_ENCUADRE = 0.35
@@ -155,11 +155,15 @@ def main():
         print("       marca el patron. No es un problema de medida: es que la")
         print("       tecnica se esta haciendo solo con los brazos.")
 
-    # Sobre el TRAMO LOCALIZADO, no sobre la grabacion entera. Si se mira todo,
-    # el rato que el alumno esta de pie o colocandose pesa mas que la tecnica y
-    # sale otro brazo: la tabla de arriba decia "derecho" y esta linea
-    # "izquierdo" en el mismo informe, siendo la misma ejecucion.
-    tramo = preparada.slice(slice(i0, i1 + 1)) if i1 > i0 + 5 else preparada
+    # Sobre el MISMO tramo que ha evaluado el motor, llamando a la misma
+    # funcion en vez de replicar el recorte. Mirando la grabacion entera el
+    # rato que el alumno esta de pie pesa mas que la tecnica y sale otro brazo:
+    # el informe llego a decir "derecho" en la tabla e "izquierdo" tres lineas
+    # mas abajo, siendo la misma ejecucion. Y recortando a mano tampoco
+    # coincidia, porque localizar_ejecucion anade margen y vuelve a recortar.
+    tramo = preparada
+    if preparada.duration > 1.5 * ref_prep.duration:
+        tramo = localizar_ejecucion(preparada, ref_prep)[0]
     lado, detalle = F.executing_arm(tramo)
     print("\n  brazo ejecutor: %s (confianza %.2f)" % (lado, detalle["confianza"]))
     if detalle["confianza"] < 0.25:
