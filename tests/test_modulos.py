@@ -105,3 +105,27 @@ def test_la_ficha_conserva_los_angulos():
     recon = angulo("right_shoulder", "right_elbow", "right_wrist", puntos, i)
 
     assert abs(np.nanmedian(original) - np.nanmedian(recon)) < 1.0
+
+
+def test_listar_no_confunde_fichas_con_sesiones(tmp_path):
+    """
+    Las fichas anonimas se llaman `.ficha.json` y encajan con `*.json`.
+
+    Si se cuelan en el listado, cada sesion se cuenta dos veces y aparece un
+    alumno fantasma llamado "Sin nombre", porque la ficha no lleva el nombre.
+    Paso de verdad: el panel decia 24 sesiones y 4 alumnos donde habia 12 y 3.
+    """
+    import json
+
+    import session
+
+    d = tmp_path / "Sesiones"
+    d.mkdir()
+    (d / "Rafa_tecnica_20260101_000000.json").write_text(
+        json.dumps({"alumno": "Rafa", "tecnica": "t", "nota_10": 8.0}), encoding="utf-8")
+    (d / "Rafa_tecnica_20260101_000000.ficha.json").write_text(
+        json.dumps({"formato": 1, "direcciones": []}), encoding="utf-8")
+
+    encontradas = session.listar(str(d))
+    assert len(encontradas) == 1, "se ha colado la ficha: %d entradas" % len(encontradas)
+    assert encontradas[0]["alumno"] == "Rafa"

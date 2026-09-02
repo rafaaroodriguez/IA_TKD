@@ -76,7 +76,8 @@ confirma, `ESC` deja la automatica.
 | `instalar.bat` | Instalacion en un ordenador nuevo |
 | `Videos/<tec>/recorte.json` | Tramo util del video, para que el patron se regenere igual |
 | `live_capture.py` | Captura, pantalla de resultado y correccion |
-| `panel.py` | Panel de clase en HTML |
+| `panel.py` | Panel del gimnasio: clase, alumno y comparación de mejoría |
+| `esqueleto.py` | Dibujo del muñeco, compartido por el panel y el visor |
 | `rebuild_references.py` | Regenera los patrones de `Videos/` |
 | `demo_casos.py` | Casos de prueba para la demo |
 | `diagnosticar.py` | Explica por que salio la nota que salio |
@@ -111,8 +112,20 @@ muñeco estándar, así que el alumno ve su técnica sobre una figura que no es 
 cuerpo.
 
 ```bash
-.venv/Scripts/python.exe visor.py --abrir
+.venv/Scripts/python.exe visor.py --abrir      # una sesión suelta
+.venv/Scripts/python.exe panel.py --abrir      # el gimnasio entero
 ```
+
+El panel tiene tres vistas: la **clase** (todos los alumnos, su última nota, su
+media y su tendencia), el **alumno** (su historial y la evolución de la nota) y
+la **mejoría**, que pone la misma técnica de la primera vez y de la última
+animadas a la vez. Esa última es la que enseña el progreso de verdad: que una
+nota suba de 6.6 a 9.1 es un número, pero ver las dos ejecuciones juntas se
+entiende sin explicar nada.
+
+Solo se incrusta el dibujo de la primera y la última ejecución de cada técnica.
+Si se incrustaran todas, el panel crecería sin límite según el gimnasio use el
+sistema; las demás se abren con `visor.py`.
 
 **Aviso honesto:** la ficha es dato *pseudonimizado*, no anónimo. La forma de
 moverse sigue siendo un rasgo personal, y una ficha asociada a un nombre sigue

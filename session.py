@@ -74,9 +74,17 @@ def leer(ruta):
 
 
 def listar(out_dir=SESIONES_DIR):
-    """Todas las sesiones legibles, de la mas reciente a la mas antigua."""
+    """
+    Todas las sesiones legibles, de la mas reciente a la mas antigua.
+
+    Se excluyen los `.ficha.json`, que tambien encajan con `*.json`: si se
+    cuelan, cada sesion se cuenta dos veces y ademas aparece un alumno fantasma
+    llamado "Sin nombre", porque la ficha es anonima y no lleva el nombre.
+    """
     sesiones = []
-    for ruta in sorted(glob.glob(os.path.join(out_dir, "*.json")), reverse=True):
+    rutas = [r for r in glob.glob(os.path.join(out_dir, "*.json"))
+             if not r.endswith(".ficha.json")]
+    for ruta in sorted(rutas, reverse=True):
         try:
             registro = leer(ruta)
         except (ValueError, OSError):
