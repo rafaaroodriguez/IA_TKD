@@ -81,10 +81,44 @@ confirma, `ESC` deja la automatica.
 | `demo_casos.py` | Casos de prueba para la demo |
 | `diagnosticar.py` | Explica por que salio la nota que salio |
 | `recalcular.py` | Repuntua sesiones guardadas con el motor actual |
+| `ficha.py` | Representación anónima de la técnica: direcciones de hueso, sin cuerpo |
+| `visor.py` | La técnica animada sobre un muñeco estándar, para el alumno |
 | `silencio.py` | Calla el ruido de arranque de MediaPipe |
 
 Anadir una tecnica nueva es dejar su video en `Videos/<tipo>/<nombre>/` y
 ejecutar `rebuild_references.py`. No se toca codigo.
+
+## Qué se guarda de cada evaluación
+
+Tres ficheros por sesión, con niveles de sensibilidad muy distintos:
+
+| Fichero | Qué lleva | Tamaño |
+|---|---|---|
+| `.json` | Nota, desglose, errores, corrección del maestro | ~2 KB |
+| `.npz` | Esqueleto completo: coordenadas 3D, tiempos, confianza | ~350 KB |
+| `.ficha.json` | **Solo la técnica**: direcciones de hueso, sin longitudes | ~17 KB |
+
+La ficha es la pieza pensada para enseñársela al alumno. Separa dos cosas que
+en la nube de puntos van pegadas:
+
+    la DIRECCION de cada hueso  ->  es la técnica
+    la LONGITUD  de cada hueso  ->  es la persona
+
+Guardando solo las direcciones se conserva el movimiento entero (los ángulos
+articulares salen idénticos, hay una prueba que lo comprueba) y se descartan la
+estatura, las proporciones y el tamaño. Al dibujarla se aplican longitudes de un
+muñeco estándar, así que el alumno ve su técnica sobre una figura que no es su
+cuerpo.
+
+```bash
+.venv/Scripts/python.exe visor.py --abrir
+```
+
+**Aviso honesto:** la ficha es dato *pseudonimizado*, no anónimo. La forma de
+moverse sigue siendo un rasgo personal, y una ficha asociada a un nombre sigue
+siendo dato personal. Lo que sí es cierto es que es mucho menos sensible que el
+`.npz`, y muchísimo menos que un vídeo. Es la única de las tres que tendría
+sentido que algún día viajara a un servidor.
 
 ## Depurar
 

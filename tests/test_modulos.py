@@ -20,12 +20,12 @@ RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, RAIZ)
 
 MODULOS = ["silencio", "pose_utils", "features", "scoring", "catalog",
-           "session", "panel", "live_capture", "analyze_tul", "diagnosticar",
-           "rebuild_references", "recalcular", "demo_casos", "app"]
+           "session", "ficha", "visor", "panel", "live_capture", "analyze_tul",
+           "diagnosticar", "rebuild_references", "recalcular", "demo_casos", "app"]
 
 # Los que se ejecutan desde la linea de comandos: --help tiene que responder
 COMANDOS = ["analyze_tul", "diagnosticar", "rebuild_references", "recalcular",
-            "demo_casos", "panel", "live_capture", "app"]
+            "demo_casos", "panel", "live_capture", "app", "visor"]
 
 
 @pytest.mark.parametrize("nombre", MODULOS)
@@ -44,3 +44,64 @@ def test_el_comando_arranca(nombre):
                        capture_output=True, text=True, timeout=120, cwd=RAIZ)
     assert r.returncode == 0, "%s.py --help fallo:\n%s" % (nombre, r.stderr[-800:])
     assert "usage" in r.stdout.lower() or "uso" in r.stdout.lower()
+
+
+def test_la_ficha_no_lleva_datos_del_cuerpo():
+    """
+    La ficha anonima no puede contener nada que describa el cuerpo del alumno.
+
+    Es la razon de ser del formato: se guardan las DIRECCIONES de los huesos,
+    que son la tecnica, y se tiran las LONGITUDES, que son la persona. Si algun
+    dia se cuela un centimetraje o una coordenada absoluta, esta prueba avisa.
+    """
+    import json
+    import numpy as np
+
+    import ficha
+    from pose_utils import PoseSequence
+
+    rng = np.random.default_rng(0)
+    n, k = 40, 19
+    seq = PoseSequence(rng.normal(0, .3, (n, k, 3)), rng.random((n, k, 2)),
+                       np.arange(n) / 30.0, np.ones((n, k)))
+
+    crudo = json.dumps(ficha.construir(seq))
+    for prohibido in ("_cm", "world", "xy", "estatura", "escala"):
+        assert prohibido not in crudo, "la ficha contiene %r" % prohibido
+
+    # y las direcciones tienen que ser unitarias: si no, llevan tamano dentro
+    d = np.asarray(ficha.construir(seq)["direcciones"])
+    normas = np.linalg.norm(d, axis=2)
+    assert np.allclose(normas, 1.0, atol=2e-3), "las direcciones no son unitarias"
+
+
+def test_la_ficha_conserva_los_angulos():
+    """
+    Reconstruir con longitudes de muneco tiene que dar los mismos angulos.
+    Es lo que garantiza que se conserva la tecnica y solo se pierde el cuerpo.
+    """
+    import numpy as np
+
+    import catalog
+    import features as F
+    import ficha
+
+    tecnicas = [t for t in catalog.cargar_catalogo() if t.lista_para_evaluar]
+    if not tecnicas:
+        pytest.skip("No hay referencias generadas")
+
+    seq = tecnicas[0].cargar_referencia()
+    puntos, orden = ficha.reconstruir(ficha.construir(seq))
+    i = {n: j for j, n in enumerate(orden)}
+
+    def angulo(p, q, r, pts, idx):
+        ba = pts[:, idx[p]] - pts[:, idx[q]]
+        bc = pts[:, idx[r]] - pts[:, idx[q]]
+        cos = np.sum(ba * bc, axis=1) / np.maximum(
+            np.linalg.norm(ba, axis=1) * np.linalg.norm(bc, axis=1), 1e-9)
+        return np.degrees(np.arccos(np.clip(cos, -1, 1)))
+
+    original = F.joint_angles(seq.world)[:, F.ANGLE_NAMES.index("codo_der")]
+    recon = angulo("right_shoulder", "right_elbow", "right_wrist", puntos, i)
+
+    assert abs(np.nanmedian(original) - np.nanmedian(recon)) < 1.0

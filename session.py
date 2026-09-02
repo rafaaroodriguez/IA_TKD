@@ -17,6 +17,8 @@ import json
 import os
 from datetime import datetime
 
+import ficha as modulo_ficha
+
 SESIONES_DIR = "Sesiones"
 
 
@@ -25,7 +27,7 @@ def _nombre_seguro(texto):
 
 
 def guardar(alumno, tecnica, resultado, out_dir=SESIONES_DIR, etiqueta=None,
-            secuencia=None):
+            secuencia=None, anonima=True):
     """
     Guarda una sesion nueva y devuelve su ruta.
 
@@ -51,6 +53,15 @@ def guardar(alumno, tecnica, resultado, out_dir=SESIONES_DIR, etiqueta=None,
         npz = ruta[:-5] + ".npz"
         secuencia.save(npz)
         registro["captura"] = os.path.basename(npz)
+
+        # Ficha anonima: solo las direcciones de los huesos, que son la
+        # tecnica. Sin longitudes, sin estatura y sin centimetros, o sea sin la
+        # persona. Es la que se le puede ensenar al alumno y la que podria
+        # viajar algun dia a un servidor; el .npz de arriba, no.
+        if anonima:
+            f = ruta[:-5] + ".ficha.json"
+            modulo_ficha.guardar(modulo_ficha.construir(secuencia, resultado), f)
+            registro["ficha"] = os.path.basename(f)
 
     with open(ruta, "w", encoding="utf-8") as f:
         json.dump(registro, f, indent=2, ensure_ascii=False)
